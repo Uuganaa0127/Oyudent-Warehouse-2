@@ -1,0 +1,115 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Threading;
+using System.Windows.Forms;
+
+[assembly:AssemblyTitle("Oyudent Warehouse")]
+[assembly:AssemblyDescription("Oyudent Warehouse for Windows")]
+[assembly:AssemblyCompany("Oyudent")]
+[assembly:AssemblyProduct("Oyudent Warehouse")]
+[assembly:AssemblyVersion("__FILE_VERSION__")]
+[assembly:AssemblyFileVersion("__FILE_VERSION__")]
+[assembly:AssemblyInformationalVersion("__VERSION__")]
+
+internal static class Launcher {
+    static readonly Assembly Self = Assembly.GetExecutingAssembly();
+    static string Hash(Stream stream) {
+        using (var sha = SHA256.Create()) {
+            return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "");
+        }
+    }
+
+    static string LocalPath(string root, string item) {
+        string path = Path.GetFullPath(Path.Combine(root, item));
+        if (!path.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+            || Path.IsPathRooted(item) || item.Contains(":"))
+            throw new InvalidDataException("Invalid application path.");
+        return path;
+    }
+
+    static Dictionary<string,string> ReadList(out string build) {
+        var hashes = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        using (Stream s = Self.GetManifestResourceStream("files.txt")) {
+            build = Hash(s).Substring(0,16);
+            s.Position = 0;
+            using (var reader = new StreamReader(s)) {
+                string line;
+                while ((line = reader.ReadLine()) != null)
+                    hashes.Add(line.Substring(65), line.Substring(0,64));
+            }
+        }
+        if (!hashes.ContainsKey("OyudentWarehouse.exe") || !hashes.ContainsKey("data/app.so"))
+            throw new InvalidDataException("Missing warehouse application files.");
+        return hashes;
+    }
+
+    static bool Intact(string root, Dictionary<string,string> hashes) {
+        if (!Directory.Exists(root)) return false;
+        if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0) return false;
+        foreach (var item in hashes) {
+            string file = LocalPath(root, item.Key);
+            if (!File.Exists(file) || (File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
+                return false;
+            using (var input = File.OpenRead(file))
+                if (!String.Equals(Hash(input), item.Value, StringComparison.OrdinalIgnoreCase)) return false;
+        }
+        return true;
+    }
+
+    static void Prepare(string root, Dictionary<string,string> hashes) {
+        if (Intact(root, hashes)) return;
+        if (Directory.Exists(root))
+            throw new IOException("A warehouse program file is missing or has changed. Close the app and rename the program folder before opening this file again.\n\n" + root);
+        string stage = root + ".installing-" + Guid.NewGuid().ToString("N");
+        Directory.CreateDirectory(stage);
+        using (var archive = new ZipArchive(Self.GetManifestResourceStream("app.zip"), ZipArchiveMode.Read)) {
+            foreach (var entry in archive.Entries) {
+                if (entry.Name.Length == 0) continue;
+                string key = entry.FullName.Replace('\\','/');
+                if (!hashes.ContainsKey(key)) throw new InvalidDataException("Unexpected application file.");
+                var output = LocalPath(stage, key);
+                Directory.CreateDirectory(Path.GetDirectoryName(output));
+                using (Stream input = entry.Open())
+                using (Stream dest = new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    input.CopyTo(dest);
+            }
+        }
+        if (!Intact(stage, hashes)) throw new InvalidDataException("File verification failed. Please download the application again.");
+        Directory.Move(stage, root);
+    }
+
+    [STAThread]
+    static int Main() {
+        try {
+            string build;
+            var hashes = ReadList(out build);
+            string basePath = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+            if (String.IsNullOrEmpty(basePath) || !Path.IsPathRooted(basePath))
+                basePath = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string root = Path.GetFullPath(Path.Combine(basePath, "Oyudent", "WarehouseFlutter", "__VERSION__-" + build));
+            using (var gate = new Mutex(false, @"Local\OyudentWarehouseBuild-" + build)) {
+                try {
+                    if (!gate.WaitOne(TimeSpan.FromSeconds(60))) throw new TimeoutException("Another copy is still preparing the app.");
+                } catch (AbandonedMutexException) { }
+                try { Prepare(root,hashes); } finally { gate.ReleaseMutex(); }
+            }
+            var start = new ProcessStartInfo(Path.Combine(root, "OyudentWarehouse.exe"));
+            start.UseShellExecute = false;
+            start.WorkingDirectory = root;
+            using (Process app = Process.Start(start)) {
+                if (app == null) throw new IOException("The application could not start.");
+                if (app.WaitForExit(1800) && app.ExitCode != 0)
+                    throw new IOException("The application could not load. Windows exit code " + app.ExitCode.ToString() + ".");
+            }
+            return 0;
+        } catch (Exception ex) {
+            MessageBox.Show(ex.Message, "Oyudent Warehouse", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return 1;
+        }
+    }
+}

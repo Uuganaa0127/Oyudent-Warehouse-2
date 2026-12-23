@@ -13,6 +13,19 @@ flutter run -d windows
 
 In VS Code, **Terminal → Run Task → Warehouse: Run Windows build** runs the source checkout with Flutter on your PATH. The Flutter Windows debug configuration uses your source and needs the Flutter extension. The Edge configuration runs a web preview at [127.0.0.1:8799](http://127.0.0.1:8799/). Direct web access depends on the API allowing the browser origin. The Windows application supports the local AI tools.
 
+## Build the Windows EXE locally
+
+Use PowerShell 7.2 or newer, Flutter 3.50.3, the Visual Studio C++ desktop tools with the x64 redistributable, and the official Node.js 24.24.0 x64 runtime on PATH. From the project root run
+
+```powershell
+flutter pub get --enforce-lockfile
+flutter build windows --release --no-pub
+$exe = ./tools/package-windows.ps1
+./tools/verify-windows.ps1 -Path $exe.FullName -CheckWindow
+```
+
+The packager writes a single versioned EXE under `build/artifacts`. It checks the embedded files before copying the EXE there. The optional window test launches it twice in a temporary profile and checks that both windows respond. It requires an interactive Windows session.
+
 ## Sign in and verify the branch
 
 Sign in with your Oyudent account. The app uses the Warehouse 1.7.3 login and account endpoints, keeps your session in memory and reads the authorized branches, stock, catalog, reference data and invoices. Select a branch using the top-right picker. If several sites have the same name, the picker displays their server IDs. Switching clears the prior balances and loads the selected site. Drafts are kept separately by account and branch. A warning identifies missing catalog or stock data when only part of the download succeeds. A failed load shows a retry action. Sign out from the sidebar.
@@ -94,7 +107,7 @@ YZ-ST-A2-18 | VITA YZ ST Multicolor | 6 | A971 | 2028-05-11 | 485000 MNT
 VM9-A2-12 | Ceramic powder | 8 | A974 | 2028-08-20 | 28000 MNT
 ```
 
-When distributing a Windows build, copy the assistant folder beside OyudentWarehouse.exe. The reader uses Windows PowerShell and WinRT OCR. Model inference runs locally for invoice recognition and translation.
+The packaged EXE includes the assistant scripts, Node.js and the Visual C++ runtime. It extracts to a versioned directory under `%LOCALAPPDATA%\Oyudent\WarehouseFlutter` on first launch. The reader uses Windows PowerShell and WinRT OCR. Optional translation and invoice models stay on the device.
 
 ## GPU learning on Windows
 
