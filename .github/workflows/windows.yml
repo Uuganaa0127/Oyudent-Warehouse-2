@@ -1,0 +1,80 @@
+name: Windows EXE
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and verify Windows x64
+    runs-on: windows-2022
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      FLUTTER_SUPPRESS_ANALYTICS: 'true'
+      DART_SUPPRESS_ANALYTICS: 'true'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          channel: stable
+          flutter-version: '3.50.3'
+          cache: true
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.24.0'
+          architecture: x64
+          package-manager-cache: false
+
+      - name: Install locked dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Analyze Flutter project
+        run: dart analyze lib test
+
+      - name: Run tests
+        env:
+          OYUDENT_NODE_TEST: '1'
+        run: flutter test --no-pub --concurrency 2 --reporter expanded
+
+      - name: Build Windows release
+        run: flutter build windows --release --no-pub
+
+      - name: Package EXE and verify embedded files
+        id: package
+        run: |
+          $exe = ./tools/package-windows.ps1
+          $hash = (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "path=$($exe.FullName)" >> $env:GITHUB_OUTPUT
+          "name=$($exe.Name)" >> $env:GITHUB_OUTPUT
+          "hash=$hash" >> $env:GITHUB_OUTPUT
+          Write-Host "$($exe.Name)  $($exe.Length) bytes  SHA256 $hash"
+
+      - name: Upload the EXE
+        id: artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          path: ${{ steps.package.outputs.path }}
+          archive: false
+          if-no-files-found: error
+
+      - name: Show download link and checksum
+        env:
+          DOWNLOAD_URL: ${{ steps.artifact.outputs.artifact-url }}
+          EXE_NAME: ${{ steps.package.outputs.name }}
+          SHA256: ${{ steps.package.outputs.hash }}
+          UPLOADED_SHA256: ${{ steps.artifact.outputs.artifact-digest }}
+        run: |
+          if ($env:SHA256 -ne $env:UPLOADED_SHA256) { throw 'Uploaded EXE checksum mismatch' }
+          "## [Download $env:EXE_NAME]($env:DOWNLOAD_URL)" >> $env:GITHUB_STEP_SUMMARY
+          "SHA-256  $env:SHA256" >> $env:GITHUB_STEP_SUMMARY

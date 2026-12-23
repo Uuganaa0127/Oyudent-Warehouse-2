@@ -13,6 +13,10 @@ flutter run -d windows
 
 In VS Code, **Terminal → Run Task → Warehouse: Run Windows build** runs the source checkout with Flutter on your PATH. The Flutter Windows debug configuration uses your source and needs the Flutter extension. The Edge configuration runs a web preview at [127.0.0.1:8799](http://127.0.0.1:8799/). Direct web access depends on the API allowing the browser origin. The Windows application supports the local AI tools.
 
+## Download the Windows EXE
+
+Open [Windows EXE in GitHub Actions](https://github.com/Uuganaa0127/Oyudent-Warehouse-2/actions/workflows/windows.yml), choose the latest successful run, and click the EXE link on the run summary while signed in to GitHub. Save and open the file on a Windows x64 PC. Each push to `main` starts a build. Use **Run workflow** to generate a fresh download for a branch.
+
 ## Build the Windows EXE locally
 
 Use PowerShell 7.2 or newer, Flutter 3.50.3, the Visual Studio C++ desktop tools with the x64 redistributable, and the official Node.js 24.24.0 x64 runtime on PATH. From the project root run
