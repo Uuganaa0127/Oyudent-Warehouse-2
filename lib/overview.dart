@@ -245,7 +245,7 @@ extension _Overview on _HomeState {
             ),
             d.number,
             [display.party(d), if (!d.missingDate) date(d.time)].join('  ·  '),
-            t('${nf.format(d.quantity)} units', '${nf.format(d.quantity)} ш'),
+            t('${_invoiceQuantity(d)} units', '${_invoiceQuantity(d)} ш'),
             indigo,
             () => display.show(d),
           ),

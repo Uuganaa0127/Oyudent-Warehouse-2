@@ -1,4 +1,4 @@
-# Oyudent Warehouse 0.4.8
+# Oyudent Warehouse 0.4.9
 
 One Flutter application serves Oyudent and Centech. Login, inventory, product registration, Add with AI, receipts, transfers, stock counts, reference data and warehouse maps share the same screens.
 
@@ -29,7 +29,7 @@ Sign in with your Oyudent account. The app uses the Warehouse 1.7.3 login and ac
 
 ## Finding missing catalog data
 
-Open Reference data to see the manufacturer directory. Product registration needs a supplier code from the authorized partner list. Search by code or by English or Mongolian name. Category search also matches a parent category.
+While signed in, open Reference data and select a group. The table fetches the branch directory directly, keeping its original names, codes, dates and additional fields. Entries sharing a name remain separate. Product registration needs a supplier code from the authorized partner list. Search by code or by English or Mongolian name. Category search also matches a parent category.
 
 All products includes products with zero stock. Opening a product or selecting it on a receipt requests its variants when the summary list has none. If loading fails, use Retry before trying to add a missing variant. A product with no balance can be registered without receiving stock. On the web, the camera button appears on each receipt line and requires HTTPS or localhost.
 
@@ -42,6 +42,14 @@ All products includes products with zero stock. Opening a product or selecting i
 - Stock count saves draft rows locally. Signed-in staff can request approval for existing stock. Count all shelves for a split lot. The server handles decisions and report history according to the account’s permissions. Receive a new lot before counting it online. Demo counts simulate submission and approval locally.
 - The current UI supports whole quantities. It warns if it cannot load a stock row or if the row contains fractional units. Check the server before acting on incomplete results.
 - Product requests and pending deliveries are stored on this device for the current account. The optional warehouse server inbox requires its own deployment.
+
+## Review and correct a receipt
+
+Open **Receipts** and select an invoice. The detail window loads its product lines by receipt and branch. Search within a multi-line invoice by product, variant, REF or lot. Use Retry when loading fails. The list search includes lines loaded for that branch.
+
+Choose **Edit invoice** to correct its number, date, quantities, lots, expiry dates and MNT unit costs. For online receipts, check sale prices with and without VAT. Fill any missing sale prices before saving. Product, variant, warehouse and stock identifiers stay attached to each original line. Linked transfers and records missing the required identifiers or original quantities are read-only.
+
+Closing the editor keeps unfinished changes on this device. Discard edits clears them. Confirming a signed-in edit can change the live stock. The app checks the original lines again before submitting and sends one update with the existing invoice ID. If an update is unconfirmed, refresh the invoice and balances before retrying.
 
 ## Receipts, transfers and storage
 

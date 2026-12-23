@@ -187,7 +187,6 @@ ConnectedStock _buildCatalog(
     response[2] as List<_Row>,
     _rows(locations['rows']),
   );
-  result._pairManufacturers();
   return result;
 }
 
@@ -240,10 +239,8 @@ class ConnectedStock {
 
   final _codes = <String, Map<String, String>>{},
       _labels = <String, Map<String, String>>{};
-  final _referenceRows = <(String, String), _Row>{};
+  final _referenceRows = <String, List<_Row>>{};
   final _manufacturerNames = <String, String>{};
-  final _unlinked = <String, _Row>{};
-  List<_Row> _manufacturers = const [];
   final _warehouses = <String, String>{}, _shelves = <String, String>{};
   final _warehouseNames = <String, String>{},
       _shelfNames = <String, String>{},
@@ -300,6 +297,7 @@ class ConnectedStock {
 
   String code(String group, String label) =>
       _codes[group]?[choiceKey(group, label)] ?? '';
+  String warehouseLabel(String id) => _warehouseNames[id] ?? id;
   String warehouseId(String warehouseName) =>
       _warehouses[_normalized(warehouseName)] ?? '';
   String locationId(String shelf) => _shelves[_normalized(shelf)] ?? '';
@@ -321,16 +319,27 @@ class ConnectedStock {
     return location.isEmpty ? locationId(item.shelf) : location;
   }
 
+  // Initial lookup metadata is kept separate from the registration dropdowns.
+  // Never infer a manufacturer reference ID from a partner or stock label.
   List<CatalogOption> editorChoices(String group) => [
-    ...refs.options(group, branch, book),
-    if (group == 'manufacturer')
-      for (final entry in _unlinked.entries) _option(entry.key, entry.value),
+    for (final row in _referenceRows[group] ?? const <_Row>[])
+      _option(
+        _referenceName(row),
+        row,
+        _read(row, 'additional_name additionalName'),
+      ),
   ];
 
   WarehouseApiRow? referenceData(String group, String label) {
-    final row =
-        (group == 'manufacturer' ? _unlinked[label] : null) ??
-        _referenceRows[(group, code(group, label))];
+    final value = choiceKey(group, label);
+    if (value.isEmpty) return null;
+    final row = _referenceRows[group]
+        ?.where(
+          (r) =>
+              choiceKey(group, _referenceName(r)) == value ||
+              choiceKey(group, _read(r, 'code')) == value,
+        )
+        .singleOrNull;
     return row == null ? null : Map.of(row);
   }
 
@@ -357,35 +366,9 @@ class ConnectedStock {
     );
   }
 
-  // A manufacturer reference is editable by its own ID. Registration needs
-  // a supplier code from a partner or an existing product, never a guessed ID.
-  void _pairManufacturers() {
-    for (final row in _manufacturers) {
-      final rawCode = _read(row, 'code');
-      final name = _referenceName(row);
-      if (name.isEmpty && rawCode.isEmpty) continue;
-      final value = _labels['manufacturer']!.containsKey(rawCode)
-          ? rawCode
-          : code('manufacturer', name);
-      final key = ('manufacturer', value);
-      if (value.isNotEmpty && !_referenceRows.containsKey(key)) {
-        _referenceRows[key] = row;
-      } else {
-        var label = name.isEmpty ? rawCode : name;
-        if (code('manufacturer', label).isNotEmpty ||
-            _unlinked.containsKey(label)) {
-          label = '$label · ${_read(row, 'id code')}';
-        }
-        _unlinked[label] = row;
-      }
-    }
-    _manufacturers = const [];
-    _manufacturerNames.clear();
-  }
-
   void _loadGroup(String group, List<_Row> rows) {
     if (group == 'manufacturerRecords') {
-      _manufacturers = rows;
+      _referenceRows['manufacturer'] = rows;
       for (final row in rows) {
         final code = _read(row, 'code');
         final name = _referenceName(row);
@@ -393,6 +376,7 @@ class ConnectedStock {
       }
       return;
     }
+    if (group != 'manufacturer') _referenceRows[group] = rows;
     final codes = _codes[group] = {}, labels = _labels[group] = {};
     final entries = refs.added[refs.key(group, branch)] = {};
     for (final row in rows) {
@@ -402,7 +386,6 @@ class ConnectedStock {
       if (name.isEmpty) name = value;
       if (codes.containsKey(choiceKey(group, name))) name = '$name · $value';
       labels[value] = name;
-      if (group != 'manufacturer') _referenceRows[(group, value)] = row;
       codes[choiceKey(group, name)] = value;
       final parent = _read(
         row,

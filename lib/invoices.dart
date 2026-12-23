@@ -6,6 +6,8 @@ import 'package:http/http.dart' as http;
 
 import 'stock.dart';
 import 'money.dart';
+import 'receipt_links.dart';
+import 'warehouse_api.dart' show WarehouseApi;
 import 'warehouse_api_branches.dart';
 
 part 'invoice_api.dart';
@@ -21,6 +23,10 @@ String _key(String text) =>
 class InvoiceLine {
   final String itemId, name, brand, variant, ref, lot, shelf, unit, barcode;
   final String sourceShelf;
+  // Branch-scoped receipt IDs only, never inferred from catalog labels.
+  final String stockId, productId, variantId, warehouseId;
+  final num? originalQuantity, unitCost, netUnitPrice, grossUnitPrice;
+  final bool? includeInStockReport;
   final DateTime? expiry;
   final int quantity, price;
   final int? _total;
@@ -38,6 +44,15 @@ class InvoiceLine {
     required this.shelf,
     required this.unit,
     this.sourceShelf = '',
+    this.stockId = '',
+    this.productId = '',
+    this.variantId = '',
+    this.warehouseId = '',
+    this.originalQuantity,
+    this.unitCost,
+    this.netUnitPrice,
+    this.grossUnitPrice,
+    this.includeInStockReport,
     this.barcode = '',
     required this.quantity,
     required this.price,
@@ -119,6 +134,8 @@ class InvoiceLine {
 
 class WarehouseInvoice {
   final String id, number, supplier, status, note;
+  final String remoteId, branchId;
+  final bool detailsLoaded, _mnt, _sourceLinked, _inferredDate;
   final DateTime time;
   final Branch? from;
   final Branch to;
@@ -128,8 +145,33 @@ class WarehouseInvoice {
   final int? _total;
   int get total =>
       _total ?? lines.fold<int>(0, (sum, line) => sum + line.total);
-  int get quantity => lines.fold<int>(0, (sum, line) => sum + line.quantity);
+  num get quantity => lines.fold<num>(
+    0,
+    (sum, line) => sum + (line.originalQuantity ?? line.quantity),
+  );
   bool get transfer => from != null;
+  bool get canEditReceipt =>
+      remote &&
+      detailsLoaded &&
+      showIncoming &&
+      !_sourceLinked &&
+      !_inferredDate &&
+      !transfer &&
+      !partial &&
+      !missingDate &&
+      remoteId.isNotEmpty &&
+      branchId.isNotEmpty &&
+      lines.isNotEmpty &&
+      lines.map((l) => l.stockId).toSet().length == lines.length &&
+      lines.every(
+        (l) =>
+            l.stockId.isNotEmpty &&
+            l.productId.isNotEmpty &&
+            l.variantId.isNotEmpty &&
+            l.warehouseId.isNotEmpty &&
+            (l.originalQuantity ?? 0) > 0 &&
+            l.unitCost != null,
+      );
   bool get priceUnavailable =>
       remote &&
       (lines.isEmpty && _total == null || lines.any((l) => l.priceUnavailable));
@@ -146,6 +188,12 @@ class WarehouseInvoice {
     this.note = '',
     this.status = 'Received',
     this.remote = false,
+    this.remoteId = '',
+    this.branchId = '',
+    this.detailsLoaded = false,
+    this._mnt = true,
+    this._sourceLinked = false,
+    this._inferredDate = false,
     this.partial = false,
     this.missingDate = false,
     this._total,
@@ -213,6 +261,7 @@ class InvoiceBook {
   List<WarehouseInvoice>? _online;
   bool get hasRemote => _online != null;
   bool partial = false;
+  bool _listPartial = false;
 
   InvoiceBook();
 
@@ -534,15 +583,88 @@ class InvoiceBook {
   }
 
   int _request = 0;
+  final _opening = <WarehouseInvoice, Future<WarehouseInvoice>>{};
+
+  /// Resolve one verified header using the same branch and receipt query as
+  /// Warehouse 1.7.3. Never replace cached lines with a filtered/partial reply.
+  Future<WarehouseInvoice> loadReceiptDetails(
+    WarehouseInvoice invoice, {
+    required WarehouseApi api,
+    required String branchId,
+    StockBook? catalog,
+  }) {
+    if (!invoice.remote || !invoice.showIncoming) return Future.value(invoice);
+    if (branchId.isEmpty ||
+        invoice.branchId != branchId ||
+        invoice.remoteId.isEmpty ||
+        _online?.contains(invoice) != true) {
+      return Future.error(const FormatException('Refresh this receipt.'));
+    }
+    return _opening.putIfAbsent(
+      invoice,
+      () => _resolveReceipt(invoice, api, catalog).whenComplete(() {
+        _opening.remove(invoice);
+      }),
+    );
+  }
+
+  Future<WarehouseInvoice> _resolveReceipt(
+    WarehouseInvoice invoice,
+    WarehouseApi api,
+    StockBook? catalog,
+  ) async {
+    final request = _request;
+    final rows = await api.stockDetails(
+      invoice.branchId,
+      invoiceId: invoice.remoteId,
+      requireComplete: true,
+    );
+    final index = _online?.indexOf(invoice) ?? -1;
+    if (request != _request || index < 0 || rows.isEmpty) {
+      throw const FormatException('Receipt details unavailable.');
+    }
+    final expanded = _receiptRows(rows, strict: true);
+    final resolved = _invoice(
+      {},
+      invoice.remoteId,
+      expanded,
+      invoice.to,
+      invoice.from,
+      false,
+      branchId: invoice.branchId,
+      previous: invoice,
+      catalog: catalog,
+    );
+    final stockIds = <String>{};
+    for (final line in resolved.lines) {
+      if (line.stockId.isNotEmpty && !stockIds.add(line.stockId)) {
+        throw const FormatException('Duplicate receipt stock.');
+      }
+    }
+    // A failed or capped detail download cannot shrink a known receipt.
+    if (resolved.lines.isEmpty ||
+        resolved.lines.length < invoice.lines.length ||
+        invoice.lines.any(
+          (l) => l.stockId.isNotEmpty && !stockIds.contains(l.stockId),
+        )) {
+      throw const FormatException('Incomplete receipt details.');
+    }
+    _online![index] = resolved;
+    partial = _listPartial || _online!.any((doc) => doc.partial);
+    return resolved;
+  }
+
   void showRemoteFrom(InvoiceBook remote) {
     _request++;
     _online = remote._online;
+    _listPartial = remote._listPartial;
     partial = remote.partial;
   }
 
   void clearRemote() {
     _request++;
     _online = null;
+    _listPartial = false;
     partial = false;
   }
 
@@ -560,7 +682,8 @@ class InvoiceBook {
       final result = await source.load(branchIds: branchIds);
       if (request != _request) return 0;
       _online = result;
-      partial = source.partial || result.any((doc) => doc.partial);
+      _listPartial = source.partial;
+      partial = _listPartial || result.any((doc) => doc.partial);
       return result.length;
     } finally {
       if (client == null) transport.close();

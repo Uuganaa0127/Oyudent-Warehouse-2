@@ -68,10 +68,13 @@ class _InvoicesState extends State<_InvoicesPage> {
     final desc = [
       if (!i.missingDate) date(i.time),
       if (brands.isNotEmpty && brands != party(i)) brands,
-      t(
-        i.lines.length == 1 ? '1 line' : '${i.lines.length} lines',
-        '${i.lines.length} мөр',
-      ),
+      if (i.remote && i.lines.isEmpty)
+        t('Open to load products', 'Нээж барааг харна уу')
+      else
+        t(
+          i.lines.length == 1 ? '1 line' : '${i.lines.length} lines',
+          '${i.lines.length} мөр',
+        ),
     ].join('   ·   ');
     return InkWell(
       key: ValueKey('invoice-${i.id}'),
@@ -123,10 +126,7 @@ class _InvoicesState extends State<_InvoicesPage> {
                   label(desc, size: 12, color: muted, lines: 2),
                   if (narrow) ...[
                     gap(7),
-                    label(
-                      i.priceUnavailable ? '— MNT' : cash(i.total),
-                      weight: FontWeight.w700,
-                    ),
+                    label(_invoiceCost(i), weight: FontWeight.w700),
                   ],
                 ],
               ),
@@ -136,13 +136,13 @@ class _InvoicesState extends State<_InvoicesPage> {
               Column(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  label(
-                    i.priceUnavailable ? '— MNT' : cash(i.total),
-                    weight: FontWeight.w700,
-                  ),
+                  label(_invoiceCost(i), weight: FontWeight.w700),
                   gap(6),
                   label(
-                    t('${i.quantity} units', '${i.quantity} ш'),
+                    t(
+                      '${_invoiceQuantity(i)} units',
+                      '${_invoiceQuantity(i)} ш',
+                    ),
                     size: 12,
                     color: muted,
                   ),
@@ -208,7 +208,7 @@ class _InvoicesState extends State<_InvoicesPage> {
                 label(
                   transfer
                       ? t('Transfers', 'Шилжүүлэг')
-                      : t('Receipts', 'Орлого'),
+                      : t('Received invoices', 'Орлогын падаан'),
                   size: 27,
                   weight: FontWeight.w800,
                 ),
@@ -250,7 +250,7 @@ class _InvoicesState extends State<_InvoicesPage> {
                 label(
                   transfer
                       ? 'Oyudent  /  Centech'
-                      : '${w.branchName}   /   ${t("Received invoices", "Орлогод авсан падаан")}',
+                      : '${w.branchName}   /   ${t("Open an invoice to see its products", "Падаанаа нээж барааг харна уу")}',
                   color: muted,
                   lines: 2,
                 ),
@@ -378,123 +378,30 @@ class _InvoiceDisplay {
     'Transferred' => t('Transferred', 'Шилжүүлсэн'),
     _ => i.status,
   };
-  String lineInfo(InvoiceLine l) => [
-    if (l.brand.isNotEmpty) l.brand,
-    if (l.ref.isNotEmpty) 'REF ${l.ref}',
-    if (l.lot.isNotEmpty) 'LOT ${l.lot}',
-    if (l.expiry != null) date(l.expiry),
-    if (l.sourceShelf.isNotEmpty) '${t("From", "Эхлэл")} ${l.sourceShelf}',
-    if (l.shelf.isNotEmpty) '${t("Shelf", "Тавиур")} ${l.shelf}',
-  ].join('  ·  ');
   void show(WarehouseInvoice i) {
     showDialog<void>(
       context: context,
-      builder: (c) => _Sheet(
-        title: i.number.isEmpty ? '—' : i.number,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            label(party(i), size: 18, weight: FontWeight.w700, lines: 2),
-            gap(6),
-            label(
-              [
-                if (!i.missingDate) date(i.time),
-                status(i),
-                if (!i.transfer) branch(i.to),
-              ].join('  ·  '),
-              color: muted,
-              lines: 2,
-            ),
-            if (i.note.isNotEmpty) ...[
-              gap(8),
-              Text(i.note, style: txt(13, FontWeight.w400, muted)),
-            ],
-            if (i.partial || i.lines.isEmpty) ...[
-              gap(8),
-              Text(
-                t(
-                  'Some invoice details are unavailable.',
-                  'Падааны зарим мэдээлэл дутуу байна.',
-                ),
-                style: txt(13, FontWeight.w500, amber),
-              ),
-            ],
-            gap(10),
-            for (final l in i.lines) ...[
-              const Divider(height: 22, color: line),
-              label(l.name, weight: FontWeight.w700, lines: 3),
-              gap(5),
-              Text(
-                l.variant.isEmpty
-                    ? t('Variant unavailable', 'Хувилбар тодорхойгүй')
-                    : l.variant,
-                style: txt(14, FontWeight.w600, indigo),
-              ),
-              if (lineInfo(l).isNotEmpty) ...[
-                gap(5),
-                Text(lineInfo(l), style: txt(12, FontWeight.w500, muted)),
-              ],
-              gap(9),
-              Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                runSpacing: 6,
-                children: [
-                  label(
-                    '${l.quantity} ${catalogTitle("unit", l.unit, w.mn)}  ×  ${l.priceUnavailable ? "— MNT" : cash(l.price)}',
-                    size: 13,
-                  ),
-                  label(
-                    l.priceUnavailable ? '— MNT' : cash(l.total),
-                    weight: FontWeight.w700,
-                  ),
-                ],
-              ),
-              if (!i.remote && l.itemId.isNotEmpty)
-                Builder(
-                  builder: (c) {
-                    final row = w.book.items
-                        .where((it) => it.id == l.itemId)
-                        .firstOrNull;
-                    if (row == null) return const SizedBox.shrink();
-                    return Align(
-                      alignment: Alignment.centerLeft,
-                      child: TextButton.icon(
-                        onPressed: () =>
-                            showBarcodeLabel(c, w, row.spec, item: row),
-                        icon: const Icon(Icons.print_outlined, size: 17),
-                        label: Text(
-                          row.ref != l.ref ||
-                                  (l.barcode.isNotEmpty &&
-                                      l.barcode != row.spec.barcode)
-                              ? t(
-                                  'Print current label',
-                                  'Одоогийн шошгыг хэвлэх',
-                                )
-                              : t('Print label', 'Шошго хэвлэх'),
-                        ),
-                      ),
-                    );
-                  },
-                ),
-            ],
-            const Divider(height: 34, color: line),
-            Wrap(
-              alignment: WrapAlignment.spaceBetween,
-              children: [
-                label(
-                  t('${i.quantity} units', '${i.quantity} ширхэг'),
-                  color: muted,
-                ),
-                label(
-                  i.priceUnavailable ? '— MNT' : cash(i.total),
-                  size: 18,
-                  weight: FontWeight.w800,
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
+      barrierDismissible: false,
+      builder: (c) => _InvoiceDetails(w, i),
     );
   }
+}
+
+String _invoiceQuantity(WarehouseInvoice doc) {
+  if (doc.lines.isEmpty) return '—';
+  return _invoiceMagnitude(doc.quantity);
+}
+
+String _invoiceMagnitude(num n) => n == n.truncate()
+    ? nf.format(n)
+    : NumberFormat('#,##0.########', 'en_US').format(n);
+
+String _invoiceCost(WarehouseInvoice doc) {
+  if (doc.priceUnavailable) return '— MNT';
+  if (doc.transfer || doc.lines.isEmpty) return cash(doc.total);
+  final total = doc.lines.fold<num>(
+    0,
+    (n, l) => n + (l.originalQuantity ?? l.quantity) * (l.unitCost ?? l.price),
+  );
+  return '${_invoiceMagnitude(total)} MNT';
 }

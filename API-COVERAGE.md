@@ -38,7 +38,7 @@ Branch selection uses the exact `id`, `branch_id`, `branchId` or `branchID` from
 | POST `/ref-data/save/ref` | `saveReference` | `id`, `parentCode`, `name`, `additional` |
 | DELETE `/ref-data/delete/{id}` | `deleteReference` | Remove a reference by its server ID |
 
-The reference editor supports `COUNTRY`, `PRODUCT_PARENT_CATEGORY`, `PRODUCT_CATEGORY`, `PRODUCT_MANUFACTURER`, `PRODUCT_COLOR`, `PRODUCT_SIZE` and `PRODUCT_UNIT`. Product and variant edits strip embedded stock balances to prevent replaying inventory from a catalog read.
+The signed-in reference editor reads the selected group directly through `/ref-data/ref/list` with `parent_code`, `no_paginate=1` and the active `branch_id`. The supplier lookup for registration remains separate. The reference editor supports `COUNTRY`, `PRODUCT_PARENT_CATEGORY`, `PRODUCT_CATEGORY`, `PRODUCT_MANUFACTURER`, `PRODUCT_COLOR`, `PRODUCT_SIZE` and `PRODUCT_UNIT`. Product and variant edits strip embedded stock balances to prevent replaying inventory from a catalog read.
 
 ## Stock, invoices and counts
 
@@ -59,6 +59,8 @@ The reference editor supports `COUNTRY`, `PRODUCT_PARENT_CATEGORY`, `PRODUCT_CAT
 | POST `/warehouse/counts` | `submitCount` | Array of `stock_id`, optional `location_id`, `expected`, `counted`, optional `expiration_date` and UTC `at` |
 | GET `/warehouse/counts/review` | `reviewCounts` | Reports available to the reviewer or detail by `id` |
 | POST `/warehouse/counts/decision` | `decideCount` | `id`, `action` set to `approved` or `rejected`, and `reason` |
+
+Opening a received invoice runs a detail query with both `in_invoice_id` and `branch_id`. The editor requires complete original line identities and uses `first_quantity` for the received amount. The pre-save query checks for changes to the original details. Updates post the existing invoice `id` and each original `stock_id` without resubmitting shelf placements. Linked transfers remain read-only.
 
 A receipt item groups `product_id`, `product_variant_id`, `unit_cost`, `net_unit_price`, `gross_unit_price` and `expiration_date`. Each item contains `lines` with `warehouse_id`, `quantity`, `batch_number` and optional `placements`, `stock_id` and `include_in_stock_report`. The client sets the branch on the header and each item. The original project uses POS reads for intercompany transfers. It did not expose an admin route for creating POS sales or deleting remote shelves.
 

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show compute, kIsWeb;
 import 'package:http/http.dart' as http;
 
 import 'invoices.dart' show InvoiceBook, InvoiceSignInExpired;
+import 'receipt_links.dart';
 import 'warehouse_api_branches.dart';
 
 part 'warehouse_api_paging.dart';
@@ -825,7 +826,9 @@ class WarehouseApi {
   Future<List<WarehouseApiRow>> stockDetails(
     String branch, {
     String? invoiceId,
+    bool requireComplete = false,
   }) async {
+    if (requireComplete && invoiceId == null) throw _invalid;
     final rows = await _list(
       '/in-invoice/stock-detail/list',
       branch: branch,
@@ -834,13 +837,12 @@ class WarehouseApi {
         if (invoiceId != null) 'in_invoice_id': _required(invoiceId),
       },
       ownership: invoiceId == null ? _Ownership.document : _Ownership.stock,
+      strictReceipt: requireComplete ? invoiceId : null,
     );
-    if (invoiceId == null) return rows;
+    if (invoiceId == null || requireComplete) return rows;
     return rows.where((row) {
-      final owner = _text(
-        row['in_invoice_id'] ?? row['inInvoiceId'] ?? row['invoice_id'],
-      );
-      return owner.isEmpty || owner == invoiceId;
+      final ids = receiptLinks(row);
+      return ids.isEmpty || ids.singleOrNull == invoiceId;
     }).toList();
   }
 

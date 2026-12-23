@@ -134,10 +134,11 @@ void main() {
       'S-9',
     );
     expect(data.referenceData('manufacturer', 'Medesy')?['id'], '12');
-    expect(
-      data.editorChoices('manufacturer').map((v) => v.value),
-      contains('Unlinked'),
-    );
+    expect(data.editorChoices('manufacturer').map((v) => v.value), [
+      'Medesy',
+      'Unlinked',
+      'Renfert',
+    ]);
     expect(data.referenceData('manufacturer', 'Unlinked')?['id'], '15');
     expect(data.code('manufacturer', 'Unlinked'), isEmpty);
     expect(

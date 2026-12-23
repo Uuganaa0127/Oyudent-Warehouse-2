@@ -21,6 +21,8 @@ import 'label_export_io.dart'
     if (dart.library.js_interop) 'label_export_web.dart';
 import 'catalog_options.dart';
 import 'invoices.dart';
+import 'receipt_revision.dart';
+import 'local_receipt_edit.dart';
 import 'login_api.dart';
 
 import 'package:crypto/crypto.dart' show sha256;
@@ -61,6 +63,7 @@ part 'count_batches.dart';
 part 'product_list.dart';
 part 'locations.dart';
 part 'invoice_pages.dart';
+part 'invoice_editor.dart';
 part 'receipt_form.dart';
 part 'transfer_form.dart';
 part 'invoice_review.dart';
@@ -71,7 +74,7 @@ part 'brand_learning.dart';
 part 'local_drafts.dart';
 part 'references.dart';
 
-const demoVersion = '0.4.8';
+const demoVersion = '0.4.9';
 const vatPercent = 10;
 int withVat(int net) => (net * (100 + vatPercent) + 50) ~/ 100;
 int withoutVat(int gross) =>

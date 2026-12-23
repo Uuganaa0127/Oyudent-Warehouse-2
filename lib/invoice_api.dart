@@ -190,7 +190,8 @@ class _InvoiceApi {
     final sources = [
       r,
       if (outgoing) _map(r['order']),
-      if (!outgoing && !other) _map(r['in_invoice']),
+      if (!outgoing && !other)
+        for (final key in [...receiptDocuments, 'warehouse']) _map(r[key]),
     ];
     final keys = [if (!other) _owner, sender ? _source : _target].join(' ');
     final names = [
@@ -251,12 +252,22 @@ class _InvoiceApi {
   }
 
   bool _lineAt(_Row row, Branch branch, String id, bool outgoing) {
+    if (!outgoing && receiptLinks(row).any((owner) => owner != id)) {
+      return false;
+    }
     final linked = outgoing
         ? _read([row], 'order_id orderId out_invoice_id outInvoiceId')
         : _receiptId(row);
     if (linked.isNotEmpty && linked != id) return false;
-    final owner = _read([row], '$_owner branch_name branchName');
-    if (owner.isEmpty && row['branch'] == null) return true;
+    final ownership = [
+      row,
+      if (!outgoing)
+        for (final key in [...receiptDocuments, 'warehouse']) _map(row[key]),
+    ];
+    final owner = _read(ownership, '$_owner branch_name branchName $_target');
+    if (owner.isEmpty && !ownership.any((r) => r['branch'] != null)) {
+      return true;
+    }
     return _scope(row, outgoing: outgoing) == branch;
   }
 
@@ -284,7 +295,8 @@ class _InvoiceApi {
     if (_branches.isEmpty) {
       throw const FormatException('Select an authorized warehouse branch.');
     }
-    partial |= _branches.length < 2;
+    // An account can legitimately expose just one authorized branch.
+    partial |= _multiple.any((company) => !_branches.containsValue(company));
     final receipts = <(Branch, String), WarehouseInvoice>{};
     final orders = <(Branch, String), _Row>{};
     final blocked = <(Branch, String)>{};
@@ -311,9 +323,8 @@ class _InvoiceApi {
         }
         final details = <String, List<_Row>>{};
         if (!outgoing && docs.isNotEmpty) {
-          for (final row in await _optional(
-            '/in-invoice/stock-detail/list',
-            branch: id,
+          for (final row in _receiptRows(
+            await _optional('/in-invoice/stock-detail/list', branch: id),
           )) {
             final receipt = _receiptId(row);
             if (receipt.isEmpty || !_lineAt(row, branch, receipt, false)) {
@@ -328,13 +339,15 @@ class _InvoiceApi {
             if (owner == null) partial = true;
             continue;
           }
-          final key = _read(
+          final directKey = _read(
             [doc],
-            outgoing
-                ? 'id order_id orderId out_invoice_id outInvoiceId'
-                : 'id in_invoice_id inInvoiceId invoice_id',
+            outgoing ? 'id order_id orderId out_invoice_id outInvoiceId' : 'id in_invoice_id inInvoiceId inInvoiceID invoice_id invoiceId invoiceID',
           );
-          if (key.isEmpty) {
+          final key = outgoing || directKey.isNotEmpty
+              ? directKey
+              : _receiptId(doc);
+          if (key.isEmpty ||
+              (!outgoing && receiptLinks(doc).any((link) => link != key))) {
             partial = true;
             continue;
           }
@@ -353,7 +366,7 @@ class _InvoiceApi {
           );
           final rows =
               details[key] ??
-              _embedded(doc)
+              _receiptRows(_embedded(doc))
                   .where((r) => _lineAt(r, branch, key, false))
                   .toList();
           final receipt = _invoice(
@@ -363,6 +376,7 @@ class _InvoiceApi {
             branch,
             sender == branch ? null : sender,
             false,
+            branchId: id,
           );
           receipts[(branch, key)] = receipt;
           if (originId.isNotEmpty && sender != null && sender != branch) {
@@ -541,19 +555,95 @@ Branch? _site(String name, {bool strict = false}) {
 }
 
 String _receiptId(_Row r) {
-  final id = _read([r], 'in_invoice_id inInvoiceId invoice_id invoiceId');
-  return id.isNotEmpty
-      ? id
-      : _read([_map(r['in_invoice']), _map(r['invoice'])], 'id');
+  return receiptLinks(r).singleOrNull ?? '';
 }
 
 List<_Row> _embedded(_Row doc) {
-  final list =
-      doc['items'] ??
-      doc['lines'] ??
-      doc['products'] ??
-      _map(doc['order'])['items'];
-  return list is List ? list.whereType<_Row>().toList() : [];
+  for (final source in [
+    doc,
+    for (final key in [...receiptDocuments, 'order']) _map(doc[key]),
+  ]) {
+    for (final key in _groups) {
+      final list = _unwrap(source[key]);
+      if (list is List && list.isNotEmpty) {
+        return list.whereType<_Row>().toList();
+      }
+    }
+  }
+  return [];
+}
+
+const _groups = [
+  'lines',
+  'items',
+  'list',
+  'stock_details',
+  'stockDetails',
+  'stocks',
+  'products',
+  'details',
+  'invoice_items',
+  'invoiceItems',
+];
+
+Object? _unwrap(Object? value) {
+  while (value is Map) {
+    value = value['data'] ?? value['rows'] ?? value['items'] ?? value['list'];
+  }
+  return value;
+}
+
+/// Legacy replies use flat stock rows. The grouped form repeats the common
+/// product, variant and prices once, followed by one line per warehouse lot.
+List<_Row> _receiptRows(List<_Row> rows, {bool strict = false}) {
+  const invalid = FormatException('Ambiguous receipt rows.');
+  final result = <_Row>[];
+  void visit(_Row row, int depth) {
+    if (depth > 5) throw invalid;
+    for (final key in _groups) {
+      final values = _unwrap(row[key]);
+      if (values is! List || values.isEmpty) continue;
+      final common = Map.of(row)
+        ..removeWhere((name, _) => _groups.contains(name) || name == 'id');
+      for (final value in values) {
+        if (value is! _Row) {
+          if (strict) throw invalid;
+          continue;
+        }
+        if (strict) {
+          for (final field in [
+            'product_id productId',
+            'variant_id product_variant_id productVariantId variantId',
+            'stock_id stockId stockID',
+            'warehouse_id warehouseId',
+          ]) {
+            final before = _read([common], field);
+            final after = _read([value], field);
+            if (before.isNotEmpty && after.isNotEmpty && before != after) {
+              throw invalid;
+            }
+          }
+        }
+        visit({...common, ...value}, depth + 1);
+      }
+      return;
+    }
+    result.add(row);
+  }
+
+  for (final row in rows) {
+    visit(row, 0);
+  }
+  if (strict) {
+    final hasLink = result.any((r) => receiptLinks(r).isNotEmpty);
+    for (final line in result) {
+      if (receiptLinks(line).isEmpty &&
+          (hasLink || _read([line], 'branch_id branchId branchID').isEmpty)) {
+        throw invalid;
+      }
+    }
+  }
+  return result;
 }
 
 String _state(_Row doc) => _read(
@@ -599,30 +689,79 @@ WarehouseInvoice _invoice(
   Branch? from,
   bool outgoing, {
   List<InvoiceLine> fallback = const [],
+  String branchId = '',
+  WarehouseInvoice? previous,
+  StockBook? catalog,
 }) {
   final printed = outgoing
       ? 'out_invoice_number outInvoiceNumber order_invoice_number out_invoice_no'
-      : 'in_invoice_number inInvoiceNumber in_invoice_no in_invoice_num';
-  final number = _read(
-    [
-      doc,
-      _map(doc[outgoing ? 'order' : 'in_invoice']),
-      _map(doc['invoice']),
-      if (!outgoing) ...rows,
-    ],
-    '$printed invoice_number invoiceNumber invoice_no invoiceNo invoice_num number no',
+      : 'in_invoice_number inInvoiceNumber in_invoice_no inInvoiceNo in_invoice_num inInvoiceNum';
+  final headers = [
+    doc,
+    if (outgoing) _map(doc['order']),
+    for (final key in receiptDocuments) _map(doc[key]),
+    if (!outgoing) ...rows,
+    for (final row in rows)
+      for (final key in receiptDocuments) _map(row[key]),
+  ];
+  final headingFields =
+      '$printed invoice_number invoiceNumber invoice_no invoiceNo invoice_num invoiceNum';
+  final headings = {
+    for (final source in headers) _read([source], headingFields),
+  }..remove('');
+  if (previous != null && headings.length > 1) {
+    throw const FormatException('Conflicting receipt numbers.');
+  }
+  final heading =
+      headings.firstOrNull ??
+      _read([
+        doc,
+        for (final source in [doc, ...rows])
+          for (final key in receiptDocuments) _map(source[key]),
+        if (outgoing) _map(doc['order']),
+      ], 'number no');
+  final number = heading.isNotEmpty ? heading : previous?.number ?? '';
+  final day = _read(
+    headers,
+    'invoice_date in_invoice_date invoiceDate inInvoiceDate',
   );
-  final date = DateTime.tryParse(
-    _read([doc, ...rows], 'invoice_date in_invoice_date created_at'),
-  );
-  final localCurrency = _mntCurrency(doc);
-  final lines = rows
-      .map((r) => _parseLine(r, outgoing, localCurrency))
-      .whereType<InvoiceLine>()
-      .toList();
+  final date = day.isNotEmpty
+      ? _day(day)
+      : previous != null && !previous.missingDate
+      ? previous.time
+      : DateTime.tryParse(_read([doc], 'created_at createdAt'))?.toLocal();
+  final localCurrency = (previous?._mnt ?? true) && _mntCurrency(doc);
+  final lines = <InvoiceLine>[];
+  final products = <String, Product>{};
+  final variants = <(String, String), Variant>{};
+  if (catalog != null) {
+    for (final product in catalog.products) {
+      products[product.id] = product;
+    }
+    for (final spec in catalog.variants) {
+      variants[(spec.product.id, spec.id)] = spec;
+    }
+  }
+  var skipped = false;
+  for (final r in rows) {
+    final line = _parseLine(
+      r,
+      outgoing,
+      localCurrency,
+      detail: previous != null,
+      products: products,
+      variants: variants,
+    );
+    if (line == null) {
+      if (previous != null) throw const FormatException('Invalid receipt row.');
+      skipped = true;
+    } else if (outgoing || line.originalQuantity != 0) {
+      lines.add(line);
+    }
+  }
   final fallbackUsed = lines.isEmpty && fallback.isNotEmpty;
   if (fallbackUsed) lines.addAll(fallback);
-  final status = _state(doc);
+  final status = previous?.status ?? _state(doc);
   final total = outgoing && localCurrency
       ? _money(
           _read(
@@ -631,18 +770,38 @@ WarehouseInvoice _invoice(
           ),
         )
       : null;
+  final supplier = _read(
+    headers,
+    'manufacturer_name manufacturerName brand_name brandName supplier_name supplierName company_name companyName',
+  );
+  final brands = lines.map((l) => l.brand).where((s) => s.isNotEmpty).toSet();
+  final sourceLinked =
+      !outgoing &&
+      ((previous?._sourceLinked ?? false) ||
+          _read(
+            headers,
+            'source_order_id sourceOrderId out_order_id outOrderId order_id orderId out_invoice_id outInvoiceId source_branch_id sourceBranchId from_branch_id fromBranchId',
+          ).isNotEmpty ||
+          _text(_map(doc['order'])['id']).isNotEmpty);
   return WarehouseInvoice(
     id: 'api-${outgoing ? 'order' : 'receipt'}-${(outgoing ? from! : to).name}-$id',
+    remoteId: id,
+    branchId: branchId,
+    detailsLoaded: previous != null,
+    inferredDate: day.isEmpty && (previous?._inferredDate ?? true),
+    sourceLinked: sourceLinked,
+    mnt: localCurrency,
     number: number,
     supplier: outgoing
         ? _branchName(from!)
-        : _read([
-            doc,
-            ...rows,
-          ], 'manufacturer_name brand_name supplier_name company_name'),
+        : [
+            supplier,
+            previous?.supplier ?? '',
+            ...brands,
+          ].firstWhere((s) => s.isNotEmpty, orElse: () => ''),
     status: status.isEmpty ? (outgoing ? 'Transfer' : 'Received') : status,
-    note: _text(doc['note']),
-    time: date?.toLocal() ?? DateTime(1970),
+    note: previous?.note ?? _text(doc['note']),
+    time: date ?? DateTime(1970),
     missingDate: date == null,
     from: from,
     to: to,
@@ -654,90 +813,247 @@ WarehouseInvoice _invoice(
         date == null ||
         lines.isEmpty ||
         fallbackUsed ||
-        lines.length != rows.length ||
+        skipped ||
         lines.any((l) => l.partial),
     showIncoming: !outgoing,
     showTransfer: outgoing,
   );
 }
 
-InvoiceLine? _parseLine(_Row r, bool outgoing, bool headerMnt) {
-  final inMnt = headerMnt && _mntCurrency(r);
-  final v = _map(r['variant'] ?? r['product_variant'] ?? r['productVariant']);
-  final p = _map(r['product'] ?? v['product']);
-  final sources = [r, v, p];
+DateTime? _day(String raw) {
+  final day = raw.split(RegExp('[T ]')).first;
+  final parsed = DateTime.tryParse(day);
+  if (parsed == null ||
+      parsed.year <= 1 ||
+      parsed.toIso8601String().split('T').first != day) {
+    return null;
+  }
+  return parsed;
+}
+
+num? _amount(String text) {
+  final n = mntValue(text);
+  return n != null && n >= 0 ? n : null;
+}
+
+InvoiceLine? _parseLine(
+  _Row r,
+  bool outgoing,
+  bool headerMnt, {
+  required bool detail,
+  required Map<String, Product> products,
+  required Map<(String, String), Variant> variants,
+}) {
+  final stock = _map(r['stock']);
+  final v = _map(
+    r['variant'] ??
+        r['product_variant'] ??
+        r['productVariant'] ??
+        stock['variant'] ??
+        stock['product_variant'] ??
+        stock['productVariant'],
+  );
+  final p = _map(r['product'] ?? v['product'] ?? stock['product']);
+  final records = [r, stock];
+  final sources = [...records, v, p];
+  final inMnt = headerMnt && records.every(_mntCurrency);
   String field(String keys) => _read(sources, keys);
   String attr(String key) {
     final s = field('${key}_name ${key}Name $key');
     return s.isEmpty
-        ? _read([for (final obj in sources) _map(obj[key])], 'name')
+        ? _read([
+            for (final obj in sources) _map(obj[key]),
+          ], 'name mn_name mnName label code')
         : s;
   }
 
-  final q = num.tryParse(
-    _read(
-      [r],
-      outgoing ? 'quantity qty order_quantity orderQuantity' : 'first_quantity firstQuantity received_quantity receivedQuantity quantity qty',
-    ),
+  String identity(List<_Row> rows, String keys, Iterable<_Row> nested) {
+    final ids = {
+      for (final row in rows)
+        for (final key in keys.split(' ')) _text(row[key]),
+      for (final row in nested) _text(row['id']),
+    }..remove('');
+    if (ids.length > 1 && detail) {
+      throw const FormatException('Conflicting line IDs.');
+    }
+    return ids.singleOrNull ?? '';
+  }
+
+  final productId = identity(
+    [...records, v],
+    'product_id productId productID',
+    [p],
   );
-  if (q == null || !q.isFinite || q < 0 || q != q.truncate()) return null;
-  final quantity = q.toInt();
+  final variantId = identity(
+    records,
+    'product_variant_id productVariantId productVariantID variant_id variantId variantID',
+    [v],
+  );
+  final warehouseId = identity(
+    records,
+    'warehouse_id warehouseId warehouseID',
+    [for (final row in records) _map(row['warehouse'])],
+  );
+  var stockId = identity(records, 'stock_id stockId stockID', [stock]);
+  if (detail &&
+      stockId.isEmpty &&
+      _read([r], 'location_id locationId movement_id movementId').isEmpty) {
+    stockId = _text(r['id']);
+  }
+
+  final original = outgoing
+      ? null
+      : _amount(_read(records, 'first_quantity firstQuantity'));
+  final q =
+      original ??
+      _amount(
+        _read(
+          records,
+          outgoing
+              ? 'quantity qty order_quantity orderQuantity'
+              : 'received_quantity receivedQuantity quantity qty',
+        ),
+      );
+  if (q == null && !detail) return null;
+  final quantity = q?.truncate() ?? 0;
   final gross = outgoing && inMnt
       ? _money(
-          _read([
-            r,
-          ], 'gross_line_after gross_line_total grossLineAfter grossLineTotal'),
+          _read(
+            records,
+            'gross_line_after gross_line_total grossLineAfter grossLineTotal',
+          ),
         )
       : null;
-  final price = !inMnt
-      ? null
-      : _money(_read([r], outgoing ? 'gross_unit_price' : 'unit_cost')) ??
-            (gross != null && quantity != 0
-                ? (gross / quantity).round()
-                : null);
-  final name = field(
-    'product_display_name product_name productName product_mn_name',
+  num? money(String keys) => inMnt ? _amount(_read(records, keys)) : null;
+  final cost = money(
+    outgoing ? 'gross_unit_price grossUnitPrice' : 'unit_cost unitCost',
   );
-  final variant = field('variant_name variantName');
-  final attrs = [
-    attr('size'),
-    attr('color'),
-  ].where((s) => s.isNotEmpty).join(' · ');
+  final netPrice = money('net_unit_price netUnitPrice');
+  final grossPrice = money('gross_unit_price grossUnitPrice');
+  bool malformedPrice(String keys) => records.any(
+    (record) => keys
+        .split(' ')
+        .any(
+          (key) =>
+              record[key] != null &&
+              record[key].toString().trim().isNotEmpty &&
+              _amount(_text(record[key])) == null,
+        ),
+  );
+  final price =
+      cost?.round() ??
+      (gross != null && quantity != 0 ? (gross / quantity).round() : null);
+  final product = products[productId];
+  final spec =
+      variants[(productId, variantId)] ??
+      variants[(productId, '$productId/$variantId')];
+  String first(Iterable<String> values) =>
+      values.firstWhere((s) => s.isNotEmpty, orElse: () => '');
+  final name = first([
+    field(
+      'product_display_name productDisplayName product_name productName product_mn_name productMnName',
+    ),
+    _read([p, r], 'display_name displayName name mn_name mnName'),
+    _text(r['product']),
+    product?.name ?? '',
+  ]);
+  final variant = first([
+    field('variant_name variantName variant_label variantLabel'),
+    _read([v], 'name label display_name displayName'),
+    _text(r['variant']),
+    [
+      attr('size'),
+      attr('color'),
+      attr('weight'),
+    ].where((s) => s.isNotEmpty).join(' · '),
+    spec?.label ?? '',
+  ]);
   final note = _text(r['note']);
   final lot = RegExp(r'\[Падааны лот: ([^\r\n\]]+)\]').firstMatch(note)?[1];
   final expiry =
-      RegExp(r'\[Падааны дуусах огноо: (\d{4}-\d{2}-\d{2})\]')
-          .firstMatch(note)?[1] ??
-      _read([
-        r,
-      ], 'expiration_date expirationDate expiry_date expiryDate expiry');
+      (outgoing
+          ? RegExp(r'\[Падааны дуусах огноо: (\d{4}-\d{2}-\d{2})\]')
+                .firstMatch(note)
+                ?.group(1)
+          : null) ??
+      _read(
+        records,
+        'expiration_date expirationDate expiry_date expiryDate expiry',
+      );
+  final date = _day(expiry);
+  final flag =
+      r['include_in_stock_report'] ??
+      r['includeInStockReport'] ??
+      stock['include_in_stock_report'] ??
+      stock['includeInStockReport'];
+  final include = switch (flag) {
+    true || 'true' || 1 || '1' => true,
+    false || 'false' || 0 || '0' => false,
+    _ => null,
+  };
   return InvoiceLine(
     itemId: '',
-    name: name.isNotEmpty ? name : _read([p, r], 'display_name name mn_name'),
-    brand: field('manufacturer_name brand_name supplier_name'),
-    variant: variant.isNotEmpty
-        ? variant
-        : (_text(v['name']).isNotEmpty ? _text(v['name']) : attrs),
-    ref: field(
-      'ref_number refNumber reference ref sku variant_sku product_code variant_code',
-    ),
+    stockId: stockId,
+    productId: productId,
+    variantId: variantId,
+    warehouseId: warehouseId,
+    originalQuantity: original,
+    unitCost: cost,
+    netUnitPrice: netPrice,
+    grossUnitPrice: grossPrice,
+    includeInStockReport: include,
+    name: name,
+    brand: first([
+      field(
+        'manufacturer_name manufacturerName brand_name brandName supplier_name supplierName partner_name partnerName',
+      ),
+      attr('manufacturer'),
+      attr('brand'),
+      attr('supplier'),
+      attr('partner'),
+      product?.manufacturer ?? '',
+    ]),
+    variant: variant,
+    ref: first([
+      field(
+        'ref_number refNumber reference ref sku variant_sku variantSku variant_code variantCode product_code productCode',
+      ),
+      _read([v], 'code'),
+      spec?.ref ?? '',
+      _text(p['code']),
+      product?.code ?? '',
+    ]),
     lot:
-        lot ??
-        field('batch_number lot_number lot_no batchNumber lotNumber lotNo'),
-    shelf: field('shelf_label'),
-    unit: attr('unit'),
-    barcode: field('barcode barCode'),
-    expiry: DateTime.tryParse(expiry.split('T').first),
+        (outgoing ? lot : null) ??
+        _read(
+          records,
+          'batch_number lot_number lot_no batchNumber lotNumber lotNo lot',
+        ),
+    shelf: first([
+      field(
+        'shelf_label shelfLabel shelf_code shelfCode location_code locationCode shelf',
+      ),
+      _read([_map(r['location']), _map(r['shelf'])], 'code name label'),
+    ]),
+    unit: first([attr('unit'), spec?.unit ?? '']),
+    barcode: first([field('barcode barCode bar_code'), spec?.barcode ?? '']),
+    expiry: date,
     quantity: quantity,
     price: price ?? 0,
     priceUnavailable: price == null,
-    total: gross,
+    total: gross ?? (cost == null || q == null ? null : (cost * q).round()),
     partial:
         price == null ||
+        q == null ||
         (!outgoing &&
-            _read(
-              [r],
-              'first_quantity firstQuantity received_quantity receivedQuantity',
-            ).isEmpty),
+            (original == null ||
+                malformedPrice(
+                  'net_unit_price netUnitPrice gross_unit_price grossUnitPrice',
+                ) ||
+                (expiry.isNotEmpty &&
+                    date == null &&
+                    !expiry.startsWith('0001-') &&
+                    !expiry.startsWith('0000-')) ||
+                (flag != null && include == null))),
   );
 }

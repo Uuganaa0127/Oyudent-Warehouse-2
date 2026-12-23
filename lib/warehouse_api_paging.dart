@@ -11,6 +11,7 @@ extension _Pagination on WarehouseApi {
     String? branch,
     Map<String, String> query = const {},
     _Ownership ownership = _Ownership.reference,
+    String? strictReceipt,
   }) async {
     final uri = _uri(path, branch: branch, query: query);
     final params = {...uri.queryParameters};
@@ -28,7 +29,12 @@ extension _Pagination on WarehouseApi {
           http.Request('GET', target),
           seconds: path.startsWith('/warehouse/counts') ? 60 : 30,
         );
-        final page = _ListPage(data, branch, this);
+        final page = _ListPage(
+          data,
+          branch,
+          this,
+          strictReceipt: strictReceipt,
+        );
         allScoped &= page.scoped;
         final rows = _rows(page.rows);
         // Some unpaginated responses send a zeroed pager with real rows.
@@ -57,7 +63,22 @@ extension _Pagination on WarehouseApi {
             (rows.isEmpty || !seen.add(jsonEncode(rows)))) {
           return null;
         }
-        all.addAll(rows);
+        if (strictReceipt != null && branch != null) {
+          // Filtering is suitable for browsing, but an editor must see every
+          // row. A partial or foreign response must fail as a whole.
+          for (final row in rows) {
+            final checked = _checkReceipt(row, branch, strictReceipt);
+            all.add({
+              ...checked,
+              if (page.scoped ||
+                  _matches(checked, branch, allowUnscoped: false))
+                'branch_id': branch,
+              if (page.receiptScoped) 'in_invoice_id': strictReceipt,
+            });
+          }
+        } else {
+          all.addAll(rows);
+        }
         if (total != null && size > total) return null;
         if (!more) {
           if (restart &&
@@ -65,7 +86,7 @@ extension _Pagination on WarehouseApi {
                   current == 1 && total == null && last == null)) {
             return null;
           }
-          if (branch == null) return all;
+          if (branch == null || strictReceipt != null) return all;
           final visible = path == '/in-invoice/list'
               ? all.map(_receiptOwner).whereType<WarehouseApiRow>().toList()
               : all;
@@ -112,6 +133,50 @@ extension _Pagination on WarehouseApi {
       'The server returned an incomplete list. Refresh and try again.',
       'Жагсаалт дутуу ирлээ. Шинэчилж дахин оролдоно уу.',
     );
+  }
+
+  WarehouseApiRow _checkReceipt(
+    WarehouseApiRow row,
+    String branch,
+    String invoiceId,
+  ) {
+    final owned = _receiptOwner(row);
+    for (final key in const [
+      'receiving_branch_id',
+      'receivingBranchId',
+      'destination_branch_id',
+      'destinationBranchId',
+      'to_branch_id',
+      'toBranchId',
+      'target_branch_id',
+    ]) {
+      final owner = _text(row[key]);
+      if (owner.isNotEmpty && owner != branch) throw _wrongBranch;
+    }
+    if (owned == null ||
+        incompleteReceipt(owned) ||
+        receiptLinks(owned).any((id) => id != invoiceId)) {
+      throw _malformed;
+    }
+    WarehouseApiRow? result;
+    for (final entry in owned.entries) {
+      final v = entry.value;
+      if (v is WarehouseApiRow) {
+        final child = _checkReceipt(v, branch, invoiceId);
+        if (!identical(child, v)) (result ??= Map.of(owned))[entry.key] = child;
+      } else if (v is List && v.isNotEmpty) {
+        (result ??= Map.of(owned))[entry.key] = [
+          for (final child in v)
+            if (child is WarehouseApiRow)
+              _checkReceipt(child, branch, invoiceId)
+            else
+              child,
+        ];
+      }
+    }
+    final checked = result ?? owned;
+    if (!_matches(checked, branch)) throw _wrongBranch;
+    return checked;
   }
 
   // A linked order identifies the sending branch. Keep the link but do not
@@ -291,7 +356,12 @@ extension _Pagination on WarehouseApi {
 
 /// The admin service exposes both a flat data list and nested list responses.
 class _ListPage {
-  _ListPage(WarehouseApiRow body, String? branch, WarehouseApi api) {
+  _ListPage(
+    WarehouseApiRow body,
+    String? branch,
+    WarehouseApi api, {
+    String? strictReceipt,
+  }) {
     Object? value = body;
     while (value is Map) {
       final source = value;
@@ -306,6 +376,14 @@ class _ListPage {
         if (meta is Map) (meta['pagination'], true),
       ]) {
         if (section is! Map) continue;
+        if (strictReceipt != null) {
+          final ids = receiptLinks(section);
+          if (incompleteReceipt(section) ||
+              ids.any((id) => id != strictReceipt)) {
+            throw _malformed;
+          }
+          receiptScoped |= ids.isNotEmpty;
+        }
         if (branch != null) {
           if (!api._matches(section, branch)) throw _wrongBranch;
           scoped |= api._matches(section, branch, allowUnscoped: false);
@@ -374,6 +452,11 @@ class _ListPage {
           source['data'] ??
           source['rows'] ??
           source['list'] ??
+          (strictReceipt == null
+              ? null
+              : (source['stock_details'] ??
+                    source['stockDetails'] ??
+                    source['lines'])) ??
           source['variants'] ??
           source['records'] ??
           source['results'];
@@ -383,5 +466,5 @@ class _ListPage {
 
   List<dynamic>? rows;
   int? number, total, last;
-  bool more = false, scoped = false;
+  bool more = false, scoped = false, receiptScoped = false;
 }
