@@ -1,0 +1,569 @@
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart' show kIsWeb;
+
+import 'package:http/http.dart' as http;
+
+import 'stock.dart';
+import 'money.dart';
+import 'warehouse_api_branches.dart';
+
+part 'invoice_api.dart';
+
+typedef _Row = Map<String, dynamic>;
+
+String _branchName(Branch branch) =>
+    branch == Branch.oyudent ? 'Oyudent' : 'Centech';
+String _key(String text) =>
+    text.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+
+/// An invoice is a historical snapshot. Later catalog edits do not alter it.
+class InvoiceLine {
+  final String itemId, name, brand, variant, ref, lot, shelf, unit, barcode;
+  final String sourceShelf;
+  final DateTime? expiry;
+  final int quantity, price;
+  final int? _total;
+  final bool partial;
+  final bool priceUnavailable;
+  int get total => _total ?? quantity * price;
+
+  const InvoiceLine({
+    required this.itemId,
+    required this.name,
+    required this.brand,
+    required this.variant,
+    required this.ref,
+    required this.lot,
+    required this.shelf,
+    required this.unit,
+    this.sourceShelf = '',
+    this.barcode = '',
+    required this.quantity,
+    required this.price,
+    this.expiry,
+    this.partial = false,
+    this.priceUnavailable = false,
+    this._total,
+  });
+
+  factory InvoiceLine._movement(
+    StockBook stock,
+    Movement movement, {
+    int? unitPrice,
+    String sourceShelf = '',
+  }) {
+    final item = stock.item(movement.itemId);
+    return InvoiceLine(
+      itemId: item.id,
+      name: item.name,
+      brand: item.product.manufacturer,
+      variant: item.variant,
+      ref: item.ref,
+      lot: item.lot,
+      shelf: item.shelf,
+      sourceShelf: sourceShelf,
+      unit: item.spec.unit,
+      barcode: item.spec.barcode,
+      expiry: item.expiry,
+      quantity: movement.delta.abs(),
+      price: unitPrice ?? item.price,
+    );
+  }
+
+  String get search => [
+    name,
+    brand,
+    variant,
+    ref,
+    lot,
+    shelf,
+    sourceShelf,
+    unit,
+    barcode,
+  ].join(' ');
+
+  Map<String, dynamic> toJson() => {
+    'itemId': itemId,
+    'name': name,
+    'brand': brand,
+    'variant': variant,
+    'ref': ref,
+    'lot': lot,
+    'shelf': shelf,
+    if (sourceShelf.isNotEmpty) 'sourceShelf': sourceShelf,
+    'unit': unit,
+    'barcode': barcode,
+    'expiry': expiry?.toIso8601String(),
+    'quantity': quantity,
+    'price': price,
+  };
+
+  InvoiceLine._load(_Row data)
+    : this(
+        itemId: data['itemId'],
+        name: data['name'],
+        brand: data['brand'],
+        variant: data['variant'],
+        ref: data['ref'],
+        lot: data['lot'],
+        shelf: data['shelf'],
+        sourceShelf: data['sourceShelf'] ?? '',
+        unit: data['unit'],
+        barcode: data['barcode'] ?? '',
+        expiry: DateTime.tryParse(data['expiry'] ?? ''),
+        quantity: data['quantity'],
+        price: data['price'],
+      );
+}
+
+class WarehouseInvoice {
+  final String id, number, supplier, status, note;
+  final DateTime time;
+  final Branch? from;
+  final Branch to;
+  final List<InvoiceLine> lines;
+  final List<String> movementIds;
+  final bool remote, partial, missingDate, showIncoming, showTransfer;
+  final int? _total;
+  int get total =>
+      _total ?? lines.fold<int>(0, (sum, line) => sum + line.total);
+  int get quantity => lines.fold<int>(0, (sum, line) => sum + line.quantity);
+  bool get transfer => from != null;
+  bool get priceUnavailable =>
+      remote &&
+      (lines.isEmpty && _total == null || lines.any((l) => l.priceUnavailable));
+
+  WarehouseInvoice({
+    required this.id,
+    required this.number,
+    required this.supplier,
+    required this.time,
+    required this.to,
+    this.from,
+    required List<InvoiceLine> lines,
+    List<String> movementIds = const [],
+    this.note = '',
+    this.status = 'Received',
+    this.remote = false,
+    this.partial = false,
+    this.missingDate = false,
+    this._total,
+    this.showIncoming = true,
+    this.showTransfer = true,
+  }) : lines = List.unmodifiable(lines),
+       movementIds = List.unmodifiable(movementIds);
+
+  late final String _search = _key(
+    [
+      number,
+      supplier,
+      note,
+      status,
+      _branchName(to),
+      if (from != null) _branchName(from!),
+      for (final line in lines) line.search,
+    ].join(' '),
+  );
+  bool matches(String query) => _key(query).split(' ').every(_search.contains);
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'number': number,
+    'supplier': supplier,
+    'time': time.toIso8601String(),
+    'to': to.name,
+    'from': from?.name,
+    'note': note,
+    'status': status,
+    'lines': lines.map((l) => l.toJson()).toList(),
+    'movementIds': movementIds,
+  };
+
+  WarehouseInvoice._load(_Row data)
+    : this(
+        id: data['id'],
+        number: data['number'],
+        supplier: data['supplier'],
+        time: DateTime.parse(data['time']),
+        to: Branch.values.byName(data['to']),
+        from: data['from'] == null ? null : Branch.values.byName(data['from']),
+        note: data['note'],
+        status: data['status'],
+        lines: (data['lines'] as List)
+            .cast<_Row>()
+            .map(InvoiceLine._load)
+            .toList(),
+        movementIds: (data['movementIds'] as List).cast<String>(),
+      );
+}
+
+class InvoiceSignInExpired implements Exception {}
+
+class InvoiceBook {
+  static String get defaultBaseUrl =>
+      kIsWeb && const bool.fromEnvironment('WAREHOUSE_SERVER')
+      ? Uri.base.resolve('/warehouse-api').toString()
+      : 'https://api.oyudent.com/admin/api/v1';
+  static const duplicateReceipt =
+      'This manufacturer invoice already exists in this branch.';
+  static const duplicateTransfer =
+      'This transfer invoice number already exists.';
+  final List<WarehouseInvoice> _local = [];
+  List<WarehouseInvoice>? _online;
+  bool get hasRemote => _online != null;
+  bool partial = false;
+
+  InvoiceBook();
+
+  InvoiceBook.demo(StockBook stock) {
+    // Group the original opening movements into local inventory documents.
+    // New receipts always use their own printed or movement number.
+    final openings = <(Branch, String), List<Movement>>{};
+    for (final m in stock.movements.reversed) {
+      if (m.type == ActionType.receive && m.note == 'Opening stock') {
+        final row = stock.item(m.itemId);
+        (openings[(m.branch, row.category)] ??= []).add(m);
+      }
+    }
+    for (final entry in openings.entries) {
+      final rows = entry.value;
+      final branch = entry.key.$1;
+      _local.add(
+        WarehouseInvoice(
+          id: 'opening-${rows.first.id}',
+          number: 'OPEN-${rows.first.id.substring(3)}',
+          supplier: 'Opening stock',
+          note: entry.key.$2,
+          time: rows.last.time,
+          to: branch,
+          lines: rows.map((m) => InvoiceLine._movement(stock, m)).toList(),
+          movementIds: rows.map((m) => m.id).toList(),
+        ),
+      );
+    }
+    sync(stock);
+  }
+
+  InvoiceBook.fromJson(Map<String, dynamic> data) {
+    _local.addAll(
+      (data['invoices'] as List).cast<_Row>().map(WarehouseInvoice._load),
+    );
+  }
+
+  // Never write API results or credentials into an offline demo snapshot.
+  Map<String, dynamic> toJson() => {
+    'invoices': _local.map((i) => i.toJson()).toList(),
+  };
+
+  List<WarehouseInvoice> _filtered(
+    bool Function(WarehouseInvoice) keep,
+    String query,
+  ) =>
+      (_online ?? _local).where((i) => keep(i) && i.matches(query)).toList()
+        ..sort((a, b) => b.time.compareTo(a.time));
+
+  List<WarehouseInvoice> incoming(Branch branch, {String query = ''}) =>
+      _filtered((i) => i.showIncoming && i.to == branch, query);
+
+  List<WarehouseInvoice> transfers(Branch branch, {String query = ''}) =>
+      _filtered(
+        (i) =>
+            i.showTransfer &&
+            i.transfer &&
+            (i.to == branch || i.from == branch),
+        query,
+      );
+
+  Set<String> get _linked => {for (final i in _local) ...i.movementIds};
+
+  /// Pending invoices must also check local history in read-only online mode.
+  bool hasReceipt(Branch branch, String number, String supplier) => _local.any(
+    (i) =>
+        i.to == branch &&
+        !i.transfer &&
+        _key(i.number) == _key(number) &&
+        sameBrand(i.supplier, supplier),
+  );
+
+  /// Attach a reviewed invoice to the receipt movements on a draft stock book.
+  /// This method never increments stock; the caller commits the draft only on success.
+  WarehouseInvoice recordReceipt({
+    required StockBook stock,
+    required Branch branch,
+    required String number,
+    required String supplier,
+    required Iterable<String> movementIds,
+    Map<String, int> unitPrices = const {},
+    String note = '',
+    DateTime? time,
+  }) {
+    if (number.trim().isEmpty) {
+      throw ArgumentError('Invoice number is required.');
+    }
+    if (hasReceipt(branch, number, supplier)) {
+      throw ArgumentError(duplicateReceipt);
+    }
+    final ids = movementIds.toList();
+    if (unitPrices.entries.any(
+      (entry) =>
+          !ids.contains(entry.key) ||
+          entry.value < 0 ||
+          entry.value > StockBook.maxPrice,
+    )) {
+      throw ArgumentError('Invalid receipt unit price or movement ID.');
+    }
+    final linked = _linked;
+    final rows = {for (final m in stock.movements) m.id: m};
+    if (ids.isEmpty ||
+        ids.toSet().length != ids.length ||
+        ids.any((id) {
+          final m = rows[id];
+          return m == null ||
+              m.type != ActionType.receive ||
+              m.delta <= 0 ||
+              m.branch != branch ||
+              linked.contains(id);
+        })) {
+      throw ArgumentError(
+        'Select new receipt movements belonging to this branch.',
+      );
+    }
+    final invoice = WarehouseInvoice(
+      id: 'receipt-${ids.first}',
+      number: number.trim(),
+      supplier: supplier.trim(),
+      note: note.trim(),
+      time: time ?? rows[ids.last]!.time,
+      to: branch,
+      lines: [
+        for (final id in ids)
+          InvoiceLine._movement(stock, rows[id]!, unitPrice: unitPrices[id]),
+      ],
+      movementIds: ids,
+    );
+    _local.add(invoice);
+    return invoice;
+  }
+
+  // The document number can be changed independently of the movement IDs.
+  // If a manual number used a future TR number, skip it for automatic numbering.
+  String nextTransferNumber(StockBook stock) {
+    var serial = 1001 + stock.movements.length;
+    final numbers = {
+      for (final i in _local)
+        if (i.transfer) _key(i.number),
+    };
+    while (numbers.contains('tr-$serial')) {
+      serial++;
+    }
+    return 'TR-$serial';
+  }
+
+  bool _hasTransferNumber(String number) {
+    final key = _key(number);
+    return _local.any((i) => i.transfer && _key(i.number) == key);
+  }
+
+  /// Prepare an isolated, fully linked transfer for review. The origin and
+  /// destination balances, activity and invoice history replace the current
+  /// workspace only when the user confirms the complete invoice.
+  ({StockBook stock, InvoiceBook invoices, WarehouseInvoice invoice})
+  prepareTransfer({
+    required StockBook stock,
+    required Branch from,
+    required Map<String, int> quantities,
+    String? number,
+    DateTime? invoiceDate,
+    Map<String, int> unitPrices = const {},
+    String note = '',
+    DateTime? now,
+  }) {
+    if (hasRemote) {
+      throw StateError('Return to demo before transferring stock.');
+    }
+    if (quantities.isEmpty) throw ArgumentError('No items selected.');
+    final invoiceNumber = number == null || number.trim().isEmpty
+        ? nextTransferNumber(stock)
+        : number.trim();
+    if (_hasTransferNumber(invoiceNumber)) {
+      throw ArgumentError(duplicateTransfer);
+    }
+    if (unitPrices.entries.any(
+      (entry) =>
+          !quantities.containsKey(entry.key) ||
+          entry.value < 0 ||
+          entry.value > StockBook.maxPrice,
+    )) {
+      throw ArgumentError('Invalid transfer unit price or source item.');
+    }
+    final draft = StockBook.fromJson(stock.toJson());
+    final to = from == Branch.oyudent ? Branch.centech : Branch.oyudent;
+    final timestamp = now ?? DateTime.now();
+    final before = {for (final m in draft.movements) m.id};
+    final lines = <InvoiceLine>[];
+    final ids = <String>[];
+    final sources = <String, Item>{};
+    for (final entry in quantities.entries) {
+      final source = draft.item(entry.key);
+      if (source.branch != from ||
+          entry.value < 1 ||
+          entry.value > source.qty) {
+        throw ArgumentError('Insufficient stock or wrong branch.');
+      }
+      sources[entry.key] = source;
+      draft.apply(
+        itemId: source.id,
+        type: ActionType.transfer,
+        quantity: entry.value,
+        note: note.trim(),
+        now: timestamp,
+      );
+    }
+    final added = {
+      for (final m in draft.movements)
+        if (!before.contains(m.id)) m.id: m,
+    };
+    final outbound = {
+      for (final m in added.values)
+        if (m.branch == from && m.id.endsWith('-OUT')) m.itemId: m,
+    };
+    if (added.length != quantities.length * 2 ||
+        outbound.length != quantities.length) {
+      throw StateError('Transfer movement IDs conflict.');
+    }
+    for (final source in sources.values) {
+      final out = outbound[source.id]!;
+      final stem = out.id.substring(0, out.id.length - 4);
+      final incoming = added['$stem-IN'];
+      if (incoming == null ||
+          incoming.branch != to ||
+          incoming.delta != -out.delta) {
+        throw StateError('Incomplete transfer.');
+      }
+      ids.addAll([out.id, incoming.id]);
+      lines.add(
+        InvoiceLine._movement(
+          draft,
+          incoming,
+          unitPrice: unitPrices[source.id] ?? source.price,
+          sourceShelf: source.shelf,
+        ),
+      );
+    }
+    final stem = ids.first.substring(0, ids.first.length - 4);
+    final invoice = WarehouseInvoice(
+      id: 'transfer-$stem',
+      number: invoiceNumber,
+      supplier: _branchName(from),
+      from: from,
+      to: to,
+      lines: lines,
+      movementIds: ids,
+      // Backdating the invoice must never backdate the stock movements.
+      time: invoiceDate == null
+          ? timestamp
+          : timestamp.copyWith(
+              year: invoiceDate.year,
+              month: invoiceDate.month,
+              day: invoiceDate.day,
+            ),
+      status: 'Transferred',
+      note: note.trim(),
+    );
+    final invoices = InvoiceBook.fromJson(toJson());
+    invoices._local.add(invoice);
+    return (stock: draft, invoices: invoices, invoice: invoice);
+  }
+
+  /// Idempotently pair both legs of transfers and capture unlinked receipts.
+  void sync(StockBook stock) {
+    final linked = _linked;
+    final byId = {for (final m in stock.movements) m.id: m};
+    for (final m in stock.movements.reversed) {
+      if (linked.contains(m.id) || m.delta <= 0) continue;
+      if (m.type == ActionType.receive) {
+        final item = stock.item(m.itemId);
+        _local.add(
+          WarehouseInvoice(
+            id: 'receipt-${m.id}',
+            number: m.id,
+            supplier: item.product.manufacturer,
+            note: m.note,
+            time: m.time,
+            to: m.branch,
+            lines: [InvoiceLine._movement(stock, m)],
+            movementIds: [m.id],
+          ),
+        );
+      } else if (m.type == ActionType.transfer && m.id.endsWith('-IN')) {
+        final number = m.id.substring(0, m.id.length - 3);
+        final out = byId['$number-OUT'];
+        if (out == null ||
+            out.type != ActionType.transfer ||
+            linked.contains(out.id) ||
+            out.delta != -m.delta ||
+            out.branch == m.branch ||
+            stock.item(out.itemId).spec != stock.item(m.itemId).spec) {
+          continue;
+        }
+        _local.add(
+          WarehouseInvoice(
+            id: 'transfer-$number',
+            number: _hasTransferNumber(number)
+                ? nextTransferNumber(stock)
+                : number,
+            supplier: _branchName(out.branch),
+            status: 'Transferred',
+            note: m.note,
+            time: m.time,
+            from: out.branch,
+            to: m.branch,
+            lines: [
+              InvoiceLine._movement(
+                stock,
+                m,
+                sourceShelf: stock.item(out.itemId).shelf,
+              ),
+            ],
+            movementIds: [out.id, m.id],
+          ),
+        );
+      }
+    }
+  }
+
+  int _request = 0;
+  void showRemoteFrom(InvoiceBook remote) {
+    _request++;
+    _online = remote._online;
+    partial = remote.partial;
+  }
+
+  void clearRemote() {
+    _request++;
+    _online = null;
+    partial = false;
+  }
+
+  /// Explicit, read-only refresh. No stock is posted or adjusted by this code.
+  Future<int> refresh({
+    required String baseUrl,
+    required String token,
+    Map<Branch, String>? branchIds,
+    http.Client? client,
+  }) async {
+    final request = ++_request;
+    final transport = client ?? http.Client();
+    try {
+      final source = _InvoiceApi(baseUrl, token, transport);
+      final result = await source.load(branchIds: branchIds);
+      if (request != _request) return 0;
+      _online = result;
+      partial = source.partial || result.any((doc) => doc.partial);
+      return result.length;
+    } finally {
+      if (client == null) transport.close();
+    }
+  }
+}

@@ -1,0 +1,406 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:oyudent_warehouse/login_api.dart';
+import 'package:oyudent_warehouse/main.dart';
+import 'package:oyudent_warehouse/stock.dart';
+
+LoginSession user(String id) =>
+    LoginSession(token: 'auth-$id', displayName: 'Display $id', accountId: id);
+
+http.Response success(Object value) => http.Response.bytes(
+  utf8.encode(jsonEncode({'status': 'success', 'data': value})),
+  200,
+);
+
+http.Response fixture(http.Request req) {
+  final id = req.url.queryParameters['branch_id'];
+  final path = req.url.path.replaceFirst('/admin/api/v1', '');
+  return success(switch (path) {
+    '/branch/ref' => [
+      {'id': 12, 'name': 'Oyudent'},
+      {'id': 38, 'name': 'Centech'},
+      {'id': 42, 'name': 'Other'},
+    ],
+    '/product/list' => [
+      {
+        'id': 702,
+        'name': 'Medical $id',
+        'variants': [
+          {'id': 5002, 'refNumber': 'REF-$id', 'barCode': '1245$id'},
+        ],
+      },
+    ],
+    '/order/get-available-stocks' => [
+      {
+        'stock_id': 101,
+        'variant_id': 5002,
+        'product_id': 702,
+        'quantity': 4,
+        'batch_number': 'B-$id',
+        'warehouse_id': 2,
+        'branch_id': id,
+      },
+    ],
+    '/warehouse/locations' => {
+      'warehouses': [
+        {'id': 2, 'name': 'Site $id'},
+      ],
+      'locations': [
+        {'id': 31, 'warehouse_id': 2, 'code': 'O-1-1'},
+      ],
+      'rows': [
+        {'stock_id': 101, 'warehouse_id': 2, 'location_id': 31, 'qty': 4},
+      ],
+    },
+    _ => [],
+  });
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(() async {
+    final roboto = FontLoader('Warehouse');
+    for (final weight in ['Regular', 'Medium', 'Bold', 'Black']) {
+      roboto.addFont(rootBundle.load('assets/fonts/Roboto-$weight.ttf'));
+    }
+    await roboto.load();
+    await (FontLoader(
+      'MaterialIcons',
+    )..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'))).load();
+  });
+
+  testWidgets(
+    'Same Flutter home after login, AI, branch changes and sign out. No stock writes.',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1360, 970);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final sent = <http.Request>[];
+      final w = Workspace(
+        StockBook.demo(),
+        apiClient: MockClient((r) async {
+          sent.add(r);
+          return fixture(r);
+        }),
+      );
+      final before = w.items.length;
+      w.enter(account: user('one'));
+      await t.pumpWidget(WarehouseApp(model: w));
+      await t.pumpAndSettle();
+      expect(w.onlineError, isEmpty);
+      expect(w.items.single.name, 'Medical 12');
+      expect(w.items.single.qty, 4);
+      expect(w.items.single.shelf, 'O-1-1');
+      expect(w.branchIds.values, unorderedEquals(['12', '38']));
+      expect(find.byTooltip('Reset demo'), findsNothing);
+      Future<void> tap(Finder f) async {
+        await t.ensureVisible(f.first);
+        await t.pumpAndSettle();
+        await t.tap(f.first);
+        await t.pumpAndSettle();
+      }
+
+      await tap(find.text('Add with AI'));
+      expect(find.byKey(const ValueKey('brand-discovery')), findsOneWidget);
+      expect(find.byKey(const ValueKey('paste-data')), findsNothing);
+      expect(w.connected, isTrue);
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(w.invoices.hasRemote, isTrue);
+      await tap(find.text('Warehouses'));
+      expect(find.text('Site 12'), findsWidgets);
+      await tap(find.byTooltip('Switch branch'));
+      await tap(find.text('Centech').last);
+      expect(w.items.single.name, 'Medical 38');
+      expect(find.text('Site 38'), findsWidgets);
+      await tap(find.text('All products'));
+      expect(find.text('Medical 38'), findsWidgets);
+      await tap(find.text('Transfers'));
+      expect(find.text('New transfer'), findsNothing);
+      await tap(find.text('Receipts'));
+      expect(find.text('New receipt'), findsWidgets);
+      await tap(find.byKey(const ValueKey('account-action')));
+      expect(w.session, isNull);
+      expect(w.items, hasLength(before));
+      expect(sent.map((r) => r.method), everyElement('GET'));
+      expect(
+        sent.map((r) => r.headers['Authorization']),
+        everyElement('Bearer auth-one'),
+      );
+    },
+  );
+
+  testWidgets(
+    'Unavailable branch data never falls back to demo, retry stays in the same session',
+    (t) async {
+      var denied = true;
+      final w = Workspace(
+        StockBook.demo(),
+        apiClient: MockClient(
+          (r) async =>
+              denied ? http.Response('untrusted error', 403) : fixture(r),
+        ),
+      );
+      w.enter(account: user('A'));
+      await t.pumpWidget(WarehouseApp(model: w));
+      await t.pumpAndSettle();
+      expect(w.book.products, isEmpty);
+      expect(w.items, isEmpty);
+      expect(w.invoices.incoming(w.branch), isEmpty);
+      expect(find.textContaining('untrusted error'), findsNothing);
+      denied = false;
+      await t.tap(find.byKey(const ValueKey('retry-warehouse')));
+      await t.pumpAndSettle();
+      expect(w.items.single.name, 'Medical 12');
+      expect(w.invoices.hasRemote, isTrue);
+    },
+  );
+
+  test('Per-account local notes survive login without copying stock, session or demo data', () async {
+    final private = <String, String>{};
+    final offline = <String>[];
+    final w = Workspace(
+      StockBook.demo(),
+      apiClient: MockClient((r) async => fixture(r)),
+      readProfile: (key) async => private[key],
+      saveProfile: (key, body) async {
+        private[key] = body;
+      },
+      save: (value) async => offline.add(value),
+    );
+    w.saveDraft('demo', {'name': 'sample'});
+    w.commit();
+    Future<void> login(String name) async {
+      w.enter(account: user(name));
+      while (w.onlineBusy || w.invoicesBusy) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(w.onlineError, isEmpty);
+    }
+
+    await login('alpha');
+    expect(w.drafts, isEmpty);
+    w.saveDraft('receipt:oyudent', {'number': 'private-invoice'});
+    w.languageTerms.add({'term': 'fixed-term'});
+    await w.flushDrafts();
+    expect(private.values.single, isNot(contains('Medical 12')));
+    expect(private.values.single, isNot(contains('auth-alpha')));
+    expect(private.values.single, isNot(contains('Display alpha')));
+    w.signOut();
+    expect(w.drafts.keys, ['demo']);
+    expect(w.languageTerms, isEmpty);
+    expect(offline.last, isNot(contains('private-invoice')));
+    await login('beta');
+    expect(w.drafts, isEmpty);
+    expect(w.languageTerms, isEmpty);
+    w.signOut();
+    await login('alpha');
+    expect(w.drafts['receipt:oyudent']['number'], 'private-invoice');
+    expect(w.languageTerms.single['term'], 'fixed-term');
+  });
+  testWidgets(
+    'New receipt loads zero-stock variants on product selection without submitting',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1320, 940);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final reads = <Uri>[];
+      final w = Workspace(
+        StockBook.empty(),
+        apiClient: MockClient((r) async {
+          expectSync(r.method, 'GET');
+          final u = r.url;
+          if (u.path.endsWith('/branch/ref') ||
+              u.path.endsWith('/warehouse/locations')) {
+            return fixture(r);
+          }
+          if (u.path.endsWith('/product/list')) {
+            return success([
+              {'id': 72, 'name': 'Empty tray'},
+            ]);
+          }
+          if (u.path.endsWith('/product/variant/list') &&
+              u.queryParameters.containsKey('product_id')) {
+            reads.add(u);
+            return success([
+              {'id': 123, 'product_id': 72, 'refNumber': 'TRAY-RED'},
+            ]);
+          }
+          return success([]);
+        }),
+      );
+      w.enter(account: user('receipt'));
+      await t.pumpWidget(WarehouseApp(model: w));
+      await t.pumpAndSettle();
+      Future<void> tap(Finder f) async {
+        await t.ensureVisible(f.first);
+        await t.pumpAndSettle();
+        await t.tap(f.first);
+        await t.pumpAndSettle();
+      }
+
+      Finder key(String id) => find.byKey(ValueKey(id));
+      expect(w.onlineError, isEmpty);
+      expect(w.book.products.single.id, '72');
+      await tap(find.text('Receipts').first);
+      await tap(find.text('New receipt'));
+      await tap(key('match-parent-0'));
+      expect(reads, isEmpty);
+      await tap(key('option-parent-72'));
+      expect(reads.single.queryParameters['branch_id'], '12');
+      expect(reads.single.queryParameters['product_id'], '72');
+      await tap(key('match-0'));
+      await tap(key('option-variant-TRAY-RED'));
+      expect(w.book.variants.single.ref, 'TRAY-RED');
+      expect(w.items, isEmpty);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  test(
+    'Delayed branch response cannot replace demo data after sign-out',
+    () async {
+      final wait = Completer<http.Response>();
+      final w = Workspace(
+        StockBook.demo(),
+        apiClient: MockClient((_) => wait.future),
+      );
+      final first = w.items.first.name;
+      w.enter(account: user('A'));
+      expect(w.items, isEmpty);
+      w.signOut();
+      wait.complete(
+        success([
+          {'id': 22, 'name': 'Centech'},
+        ]),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(w.items.first.name, first);
+      expect(w.remote, isNull);
+      expect(w.branchIds, isEmpty);
+      expect(w.connected, isFalse);
+    },
+  );
+  testWidgets(
+    'Duplicate company rows ask once, exact branch keys go to the stock and catalog endpoints',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1280, 860);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final calls = <Uri>[];
+      final data = <String, String>{};
+      const second = '42e02307-464d-4af7-9ece-4e7aad6de3cc';
+      const other = '0012';
+      final w = Workspace(
+        StockBook.demo(),
+        apiClient: MockClient((r) async {
+          calls.add(r.url);
+          if (r.url.path.endsWith('/branch/ref')) {
+            return success([
+              {'id': other, 'name': 'Oyudent'},
+              {'branch_id': other, 'name': 'Oyudent'},
+              {'id': second, 'name': 'Oyudent'},
+              {'id': 'B-1', 'name': 'Centech'},
+            ]);
+          }
+          return fixture(r);
+        }),
+        readProfile: (id) async => data[id],
+        saveProfile: (id, v) async {
+          data[id] = v;
+        },
+      );
+      w.enter(account: user('demo-user'));
+      await t.pumpWidget(WarehouseApp(model: w));
+      await t.pumpAndSettle();
+      expect(w.needsBranch, isTrue);
+      expect(calls, hasLength(1));
+      expect(find.byKey(const ValueKey('choose-branch-0012')), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('choose-branch-$second')));
+      await t.pumpAndSettle();
+      expect(w.branchId, second);
+      expect(w.items.single.lot, 'B-$second');
+      expect(w.onlineError, isEmpty);
+      w.saveDraft('receipt:oyudent', {'number': 'second-draft'});
+      Future<void> choose(String id) async {
+        await t.tap(find.byTooltip('Switch branch'));
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(ValueKey('switch-branch-$id')));
+        await t.pumpAndSettle();
+        expect(w.branchId, id);
+        expect(w.items.single.lot, 'B-$id');
+      }
+
+      await choose(other);
+      expect(w.drafts, isEmpty);
+      w.saveDraft('receipt:oyudent', {'number': 'other-draft'});
+      await choose('B-1');
+      expect(w.drafts, isEmpty);
+      await choose(second);
+      expect(w.drafts['receipt:oyudent']['number'], 'second-draft');
+      for (final endpoint in ['/product/list', '/order/get-available-stocks']) {
+        expect(
+          calls
+              .where((u) => u.path.endsWith(endpoint))
+              .map((u) => u.queryParameters['branch_id']),
+          [second, other, 'B-1', second],
+        );
+      }
+      await w.pending;
+      w.signOut();
+      await t.pumpAndSettle();
+      w.enter(account: user('demo-user'));
+      await t.pumpAndSettle();
+      expect(w.branchId, second);
+      expect(w.drafts['receipt:oyudent']['number'], 'second-draft');
+      await choose(other);
+      expect(w.drafts['receipt:oyudent']['number'], 'other-draft');
+    },
+  );
+
+  test(
+    'Slow Oyudent stock cannot replace Centech after switching branches',
+    () async {
+      final waiting = Completer<void>();
+      final pause = Completer<void>();
+      final w = Workspace(
+        StockBook.demo(),
+        apiClient: MockClient((request) async {
+          expect(request.method, 'GET');
+          if (request.url.path.endsWith('/order/get-available-stocks') &&
+              request.url.queryParameters['branch_id'] == '12') {
+            waiting.complete();
+            await pause.future;
+          }
+          return fixture(request);
+        }),
+      );
+      w.enter(account: user('branch-change'));
+      await waiting.future.timeout(const Duration(seconds: 3));
+      expect(w.branchId, '12');
+      expect(w.onlineBusy, isTrue);
+      w.chooseBranch(Branch.centech, id: '38');
+      while (w.onlineBusy || w.invoicesBusy) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(w.branchId, '38');
+      expect(w.items.single.lot, 'B-38');
+      pause.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(w.onlineBusy, isFalse);
+      expect(w.onlineError, isEmpty);
+      expect(w.branchId, '38');
+      expect(w.items.single.name, 'Medical 38');
+      expect(w.items.single.lot, 'B-38');
+    },
+  );
+}

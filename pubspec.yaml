@@ -1,0 +1,38 @@
+name: oyudent_warehouse
+description: Warehouse management for Oyudent and Centech.
+publish_to: 'none'
+version: 0.4.8+12
+environment:
+  sdk: ^3.13.0
+dependencies:
+  flutter:
+    sdk: flutter
+  web: ^1.1.2
+  http: ^1.6.0
+  crypto: ^3.0.8
+  image: ^4.3.0
+  archive: ^3.6.1
+  xml: ^6.6.1
+  material_ui: ^1.13.0
+  flutter_localizations:
+    sdk: flutter
+  intl: ^0.20.3
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+flutter:
+  uses-material-design: true
+
+  fonts:
+    - family: Warehouse
+      fonts:
+        - asset: assets/fonts/Roboto-Regular.ttf
+        - asset: assets/fonts/Roboto-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/Roboto-Bold.ttf
+          weight: 700
+        - asset: assets/fonts/Roboto-Black.ttf
+          weight: 900
+
+

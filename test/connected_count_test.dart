@@ -1,0 +1,285 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:oyudent_warehouse/connected_warehouse.dart';
+import 'package:oyudent_warehouse/invoices.dart';
+import 'package:oyudent_warehouse/login_api.dart';
+import 'package:oyudent_warehouse/main.dart';
+import 'package:oyudent_warehouse/stock.dart';
+import 'package:oyudent_warehouse/warehouse_api.dart';
+
+const _approve = {'roleCode': 'SUPER_ADMIN'};
+const _review = {
+  'perms': ['GET_API_V1_WAREHOUSE_COUNTS_REVIEW'],
+};
+
+class _Fixture {
+  final posts = <http.Request>[];
+  bool failSubmit = false;
+  int count = 1;
+  late Workspace w;
+  Future<void> start({Map<String, dynamic> access = const {}}) async {
+    final client = MockClient((r) async {
+      expect(r.headers['Authorization'], 'Bearer fixture');
+      final path = r.url.path.replaceFirst(
+        Uri.parse(InvoiceBook.defaultBaseUrl).path,
+        '',
+      );
+      final query = r.url.queryParameters;
+      if (path.startsWith('/warehouse/counts')) {
+        expect(query['branch_id'], '29');
+      }
+      if (r.method == 'POST') {
+        posts.add(r);
+        if (failSubmit) return http.Response('', 503);
+      }
+      final result = switch (path) {
+        '/branch/ref' => [
+          {'id': 29, 'name': 'Oyudent'},
+        ],
+        '/product/list' => [
+          {'id': 'p', 'name': 'Test item'},
+        ],
+        '/product/variant/list' => [
+          {'id': 'v', 'product_id': 'p', 'ref': 'shared', 'barCode': 'B1'},
+          {'id': 'x', 'product_id': 'p', 'ref': 'shared', 'barCode': 'B2'},
+          {'id': 'z', 'product_id': 'p'},
+        ],
+        '/order/get-available-stocks' => [
+          {
+            'stock_id': 's',
+            'product_id': 'p',
+            'variant_id': 'v',
+            'quantity': 7,
+            'warehouse_id': 'w',
+            'expiration_date': '2028-01-01',
+          },
+        ],
+        '/warehouse/locations' => {
+          'warehouses': [
+            {'id': 'w'},
+          ],
+          'locations': [
+            for (final n in [1, 2])
+              {'id': 'l$n', 'warehouse_id': 'w', 'code': 'O-1-$n'},
+          ],
+          'rows': [
+            for (final n in [1, 2])
+              {
+                'stock_id': 's',
+                'location_id': 'l$n',
+                'warehouse_id': 'w',
+                'qty': n + 2,
+              },
+          ],
+        },
+        '/warehouse/counts/decision' => true,
+        '/warehouse/counts' || '/warehouse/counts/review' =>
+          r.method == 'POST'
+              ? {'id': 33}
+              : query.containsKey('id')
+              ? [
+                  {
+                    'report_id': 33,
+                    'product': 'Reviewed line',
+                    'expected': 7,
+                    'counted': 9,
+                    'delta': 2,
+                  },
+                ]
+              : [
+                  {
+                    'id': 33,
+                    'n': count,
+                    'status': 'pending',
+                    'author': 'Counter',
+                    'branch_id': '29',
+                  },
+                ],
+        _ => [],
+      };
+      return http.Response.bytes(
+        utf8.encode(jsonEncode({'status': 'success', 'data': result})),
+        200,
+      );
+    });
+    addTearDown(client.close);
+    final api = WarehouseApi('fixture', client: client);
+    final stock = await ConnectedWarehouse(api).load(Branch.oyudent, '29');
+    w = Workspace(stock.book, apiClient: client)
+      ..session = LoginSession(
+        token: 'fixture',
+        displayName: 'Fixture',
+        accountId: 'user',
+        access: access,
+      )
+      ..branchIds = {Branch.oyudent: '29'}
+      ..api = api
+      ..remote = stock
+      ..refs = stock.refs
+      ..locations = stock.locations;
+  }
+
+  void stage(Item i) {
+    w.counts.stage(
+      w,
+      CountEntry(
+        id: 'line-${i.id}',
+        itemId: i.id,
+        variantId: i.spec.id,
+        name: i.name,
+        ref: i.ref,
+        shelf: i.shelf,
+        lot: i.lot,
+        expiry: i.expiry,
+        price: i.price,
+        minimum: i.minimum,
+        previousMinimum: i.minimum,
+        before: i.qty,
+        movements: 0,
+        quantity: i.qty + 1,
+        note: '',
+        time: DateTime.utc(2026, 12, 23),
+      ),
+    );
+  }
+
+  Future<void> show(WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(child: StockCountPage(w: w)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+}
+
+Finder _key(String id) => find.byKey(ValueKey(id));
+Future<void> _tap(WidgetTester tester, String id) async {
+  final target = _key(id);
+  await tester.ensureVisible(target);
+  await tester.pumpAndSettle();
+  await tester.tap(target);
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  test('ambiguous and blank references resolve uniquely without changing server variant IDs', () async {
+    final f = _Fixture();
+    await f.start();
+    expect(f.w.book.variants.map((v) => v.ref), ['B1', 'B2', 'z']);
+    expect(f.w.book.variants.map(f.w.remote!.variantId), ['v', 'x', 'z']);
+  });
+  test(
+    'a count requires all placements and cannot invoke a local stock mutation',
+    () async {
+      final f = _Fixture();
+      await f.start();
+      f.stage(f.w.items.first);
+      expect(() => f.w.counts.serverRows(f.w), throwsStateError);
+      f.stage(f.w.items.last);
+      final combined = f.w.counts.serverRows(f.w).single;
+      expect(combined, {
+        'stock_id': 's',
+        'counted': 9,
+        'expected': 7,
+        'expiration_date': '2028-01-01',
+        'at': '2026-12-23T00:00:00.000Z',
+      });
+      expect(() => f.w.counts.submit(f.w), throwsStateError);
+      expect(() => f.w.counts.approve(f.w), throwsStateError);
+      expect(f.w.items.map((i) => i.qty), [3, 4]);
+    },
+  );
+  for (final failSubmit in [true, false]) {
+    testWidgets(
+      'submission preserves stock and clears only accepted drafts (failure $failSubmit)',
+      (tester) async {
+        final f = _Fixture()..failSubmit = failSubmit;
+        await f.start();
+        f.w.items.forEach(f.stage);
+        await f.show(tester);
+        expect(_key('count-new-v'), findsNothing);
+        await _tap(tester, 'submit-count');
+        final post = f.posts.single;
+        expect(post.url.path, endsWith('/warehouse/counts'));
+        expect(jsonDecode(post.body).single['counted'], 9);
+        expect(f.w.counts.draft(f.w.branch), hasLength(failSubmit ? 2 : 0));
+        expect(f.w.counts.pending(f.w.branch), isNull);
+        expect(f.w.items.map((i) => i.qty), [3, 4]);
+      },
+    );
+  }
+  testWidgets(
+    'an ordinary user sees their count history with no review actions',
+    (tester) async {
+      final f = _Fixture();
+      await f.start();
+      await f.show(tester);
+      await _tap(tester, 'count-history');
+      expect(_key('count-reviews'), findsNothing);
+      await _tap(tester, 'count-report-33');
+      expect(find.text('Reviewed line'), findsOneWidget);
+      expect(_key('approve-count'), findsNothing);
+    },
+  );
+  testWidgets('review-only permission cannot approve a count', (tester) async {
+    final f = _Fixture();
+    await f.start(access: _review);
+    await f.show(tester);
+    await _tap(tester, 'count-history');
+    await _tap(tester, 'count-reviews');
+    await _tap(tester, 'count-report-33');
+    expect(find.text('Reviewed line'), findsOneWidget);
+    expect(_key('approve-count'), findsNothing);
+    expect(_key('reject-count'), findsNothing);
+  });
+  testWidgets('incomplete report details block decisions', (tester) async {
+    final f = _Fixture()..count = 2;
+    await f.start(access: _approve);
+    await f.show(tester);
+    await _tap(tester, 'count-history');
+    await _tap(tester, 'count-reviews');
+    await _tap(tester, 'count-report-33');
+    expect(find.textContaining('Incomplete count report'), findsOneWidget);
+    expect(_key('approve-count'), findsNothing);
+  });
+  for (final approve in [true, false]) {
+    testWidgets(
+      'authorized reviewer confirms a decision ($approve) before any POST',
+      (tester) async {
+        final f = _Fixture();
+        await f.start(access: _approve);
+        await f.show(tester);
+        await _tap(tester, 'count-history');
+        await _tap(tester, 'count-reviews');
+        await _tap(tester, 'count-report-33');
+        await _tap(tester, approve ? 'approve-count' : 'reject-count');
+        expect(f.posts, isEmpty);
+        if (!approve) {
+          expect(
+            tester
+                .widget<FilledButton>(_key('confirm-count-decision'))
+                .onPressed,
+            isNull,
+          );
+          await tester.enterText(_key('count-review-reason'), 'Recount');
+          await tester.pumpAndSettle();
+        }
+        await _tap(tester, 'confirm-count-decision');
+        expect(f.posts.single.url.path, endsWith('/warehouse/counts/decision'));
+        expect(jsonDecode(f.posts.single.body), {
+          'id': '33',
+          'action': approve ? 'approved' : 'rejected',
+          'reason': approve ? '' : 'Recount',
+        });
+        expect(f.w.items.map((i) => i.qty), [3, 4]);
+      },
+    );
+  }
+}

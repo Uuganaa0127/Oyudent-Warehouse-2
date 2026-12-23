@@ -1,0 +1,55 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Warehouse: Flutter web server",
+      "type": "shell",
+      "command": "flutter",
+      "args": [
+        "run",
+        "-d",
+        "web-server",
+        "--web-hostname=127.0.0.1",
+        "--web-port=8799",
+        "--no-web-resources-cdn"
+      ],
+      "isBackground": true,
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "focus": false,
+        "clear": true
+      },
+      "problemMatcher": {
+        "owner": "warehouse-flutter",
+        "pattern": {
+          "regexp": "^(.+\\.dart):(\\d+):(\\d+): (?:Error|Warning): (.+)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "message": 4
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "Launching lib.*on Web Server",
+          "endsPattern": "is being served at http://127\\.0\\.0\\.1:8799"
+        }
+      }
+    },
+    {
+      "label": "Warehouse: Run Windows build",
+      "type": "shell",
+      "command": "flutter",
+      "problemMatcher": [],
+      "args": [
+        "run",
+        "-d",
+        "windows"
+      ]
+    }
+  ]
+}

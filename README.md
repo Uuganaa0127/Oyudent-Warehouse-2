@@ -1,0 +1,113 @@
+# Oyudent Warehouse 0.4.8
+
+One Flutter application serves Oyudent and Centech. Login, inventory, product registration, Add with AI, receipts, transfers, stock counts, reference data and warehouse maps share the same screens.
+
+## Run in VS Code
+
+Open the folder containing this README and pubspec.yaml. For Windows, run the following in the integrated PowerShell terminal with Flutter and the native Visual Studio C++ desktop tools installed.
+
+```powershell
+flutter pub get
+flutter run -d windows
+```
+
+In VS Code, **Terminal → Run Task → Warehouse: Run Windows build** runs the source checkout with Flutter on your PATH. The Flutter Windows debug configuration uses your source and needs the Flutter extension. The Edge configuration runs a web preview at [127.0.0.1:8799](http://127.0.0.1:8799/). Direct web access depends on the API allowing the browser origin. The Windows application supports the local AI tools.
+
+## Sign in and verify the branch
+
+Sign in with your Oyudent account. The app uses the Warehouse 1.7.3 login and account endpoints, keeps your session in memory and reads the authorized branches, stock, catalog, reference data and invoices. Select a branch using the top-right picker. If several sites have the same name, the picker displays their server IDs. Switching clears the prior balances and loads the selected site. Drafts are kept separately by account and branch. A warning identifies missing catalog or stock data when only part of the download succeeds. A failed load shows a retry action. Sign out from the sidebar.
+
+**Signed-in submissions can change production data.** Use Continue with demo to practice with sample records. Open local AI from the sign-in page works in the local workspace. Open Add with AI from the signed-in sidebar to work with your branch's catalog. Reviewing an AI suggestion or saving an incoming invoice does not submit stock.
+
+## Find a product by brand
+
+1. Choose a brand from the searchable field at the top right of a new receipt or incoming invoice. On a phone this field appears first. Choose a product and then a variant. Product search includes REF and barcode. A scanner can also identify the brand automatically on a blank receipt.
+2. If a match is missing, use Add product or Add variant directly in the search list. Registration keeps your brand, invoice number and earlier lines. Saving returns to the original line. A single new variant is selected automatically. If you created several, choose one from the Variant dropdown.
+3. Changing a brand asks for confirmation before removing incompatible selections. Scanning another brand leaves the line unchanged. Imported invoices use your selected brand first. If a file includes several recognized brands and no brand is selected or explicitly declared, it can be reviewed as a mixed delivery.
+4. Use the Brand filters in Inventory, All products, Receipts, Incoming invoices, Transfers and Stock count. Stock transfers work with available lots. Use the missing-product request during a count if the item is absent.
+5. All prices are in whole Mongolian tögrög (MNT). When an imported price is marked with another currency, review the original, convert the amount separately and enter the MNT cost. Online amounts unavailable in MNT are shown with a dash.
+
+## Finding missing catalog data
+
+Open Reference data to see the manufacturer directory. Product registration needs a supplier code from the authorized partner list. Search by code or by English or Mongolian name. Category search also matches a parent category.
+
+All products includes products with zero stock. Opening a product or selecting it on a receipt requests its variants when the summary list has none. If loading fails, use Retry before trying to add a missing variant. A product with no balance can be registered without receiving stock. On the web, the camera button appears on each receipt line and requires HTTPS or localhost.
+
+## Daily work
+
+- Overview shows low balances, lots expiring within 30 days or already expired, incoming products and recent invoices. Select a row to open its source record. Inventory omits product totals and the stock value column.
+- In All products or Inventory, open a product and choose Edit variant. Stock, shelf links and prior invoice details are preserved. The printed label action uses the current variant data.
+- Select Product requests beside Add product to review a missing item and its photos. Register the product from that request. Saving resolves the request. Add product opens regular registration independently.
+- Unfinished registrations, product requests, receipts, transfer carts, counts and map edits stay on this device. Close the form with X or Back and reopen the same workflow in the same branch to continue. Use Discard draft to start over. In the layout editor Cancel explicitly discards changes. Saving or posting clears the relevant draft. Wait for local saving to finish before shutting down the PC.
+- Stock count saves draft rows locally. Signed-in staff can request approval for existing stock. Count all shelves for a split lot. The server handles decisions and report history according to the account’s permissions. Receive a new lot before counting it online. Demo counts simulate submission and approval locally.
+- The current UI supports whole quantities. It warns if it cannot load a stock row or if the row contains fractional units. Check the server before acting on incomplete results.
+- Product requests and pending deliveries are stored on this device for the current account. The optional warehouse server inbox requires its own deployment.
+
+## Receipts, transfers and storage
+
+- Select New incoming invoice. Enter a number, choose a brand from the searchable list, select products and variants and enter expected quantities. You can also import invoice text or a file. Save incoming keeps the record in the selected branch. The overview shows the expected products. You can also choose Save as incoming from a new receipt.
+- Open Edit & receive on arrival. Check actual quantities, lot, shelf, expiry and cost. Use Save changes to keep waiting, or Confirm receipt to update inventory once and move the invoice to Receipts. Closing the editor keeps unfinished changes on this device. Cancelling a pending invoice leaves stock unchanged.
+- Enter cost and prices in MNT. The VAT calculation uses 10%. The receiving form maps each lot to its registered warehouse and shelf IDs. In the event of an unconfirmed save, refresh the server records and check for duplicates before submitting again.
+- Transfers lists the invoices between Oyudent and Centech. Create real transfers in POS. You can try a transfer cart in the demo.
+- Add warehouse and Add shelf send the new names and addresses to the server. Warehouse 1.7.3 has no remote shelf deletion endpoint. Deletion is available in the demo.
+- In Warehouses add a warehouse with an optional address, select it and add shelves. Rotate, zoom or tap a shelf. Search for any product, shelf or lot, then select a result to locate it. All products lists the local catalog including zero balances. Inventory shows branch lots and shelves.
+- In Warehouses open Edit layout. Add a shelf, move it by dragging or swap two positions. Set floor and shelf dimensions in centimetres, choose the level count, and use Add wall, Remove wall, Clear walls or Undo. The 3D preview updates with the floor plan. Save layout to apply the changes.
+- Enter a number for a new rack and choose 1 to 8 levels. C-1-1 is Centech, shelf 1, bottom level. O-1-2 is Oyudent, shelf 1, second level. Each numbered level appears in the receiving and counting lists. Older and custom shelf codes remain valid.
+- The 3D drawing, wall geometry and display positions stay on your device. The server supplies the registered shelf codes and balances. Reference data uses the server’s supported groups. Weight comes from the variants.
+
+## Product search and translation
+
+On Windows, open **Add with AI → Find products**. Search by name, REF or manufacturer, or paste a public product or catalog link. A brand is optional. Use Run agent for a list of products or links. Select pictures and review descriptions in Drafts. You can add photos manually or export a ZIP containing product details and pictures. Some websites block automatic reading.
+
+Web search uses Node.js 22 or later and an internet connection. If the runtime is missing, Set up web search downloads Node.js 24 from nodejs.org into the local user profile and verifies it before use. It does not require an administrator token. Searches send the brand and query to the search service. Reading product pages requests the selected page and its public images.
+
+In **Add with AI**, choose a translation model such as Qwen3 4B, select GPU or CPU, and turn on **Product AI**. Choose CPU if GPU memory is low. Review the source, English description, Mongolian name, translation, amounts and warnings. Choose Approve translation to teach the app your correction. Exact matches work offline without a GPU. Similar approved examples help the local model translate other products from that brand. This reuses examples without modifying model weights. On Windows, Export training data creates approved JSONL and separate Unsloth train and evaluation files under Documents/Oyudent/Training. The evaluation file stays empty until there are at least five distinct product groups.
+
+Review registration opens the standard product form with the selected photos, REF, size, weight and descriptions. Save product adds it to the shared catalogue. Translation approval and stock receipt are separate actions.
+
+The search, photo extraction and translation modules from the Warehouse AI project run as local workers inside the Windows workflow. The Windows executable contains Node.js 24. For development, install Node.js on your PATH or use the in-app runtime setup. Open Learning to review corrections, update terminology, or import and export reviewed language data as JSON. Review a preview before applying an import. Import approved products reads an earlier Product-data folder containing Approved.json. See [local text model setup](assistant/brand/LOCAL_MODEL.md) for optional Qwen settings.
+
+## Invoice recognition on Windows
+
+Open **Receipts → New receipt** to read a photo or PDF and compare the invoice with the active catalog. No brand is required for import. Registered variants, possible missing variants, new products and ambiguous matches appear separately. Select the correct existing product before adding a variant. Review the prefilled details and save each missing item. Registering does not receive stock. Check every line before confirming receipt.
+
+Local AI is off by default. On a supported PC, turn on the invoice model in Receipts. Product AI has a separate switch. Read photo / PDF accepts JPEG, PNG and unlocked PDF files up to 32 MB and eight pages. This runs on the PC. The model may misread or omit lines. Compare the suggestions with the original, including units, currency and invoice totals. Review text displays the extraction and the separate Windows OCR text when available. Do not post until every row is accounted for.
+
+The Windows app checks for an RTX 3060 or newer 60-class or higher card, at least 5.2 GB of free video memory and the Unsloth llama.cpp runtime. Auto prefers a locally installed Qwen3-VL 4B Instruct Q4 with its vision projector, then Gemma 4 E2B Q4. Qwen3-VL 4B > Set up Qwen3-VL 4B offers a separate download of about 3 GB from Qwen on Hugging Face. Both files are verified before use. They go in %USERPROFILE%/Oyudent-AI/Models/Qwen3-VL-4B. The package does not include model weights, Unsloth or Python.
+
+If the model is off or unavailable, Windows OCR can still read text. The review compares independently readable invoice lines with AI output. Check flagged rows against the original document and correct them before confirming. Other formats may need manual edits. Phones, tablets and browsers without the Windows runtime use manual entry or pasted text. Device data stays local.
+
+For structured input, use a header line beginning with Invoice, an optional Brand line and one row per product in this order.
+
+```text
+Invoice: INV-4058
+Brand: VITA
+YZ-ST-A2-18 | VITA YZ ST Multicolor | 6 | A971 | 2028-05-11 | 485000 MNT
+VM9-A2-12 | Ceramic powder | 8 | A974 | 2028-08-20 | 28000 MNT
+```
+
+When distributing a Windows build, copy the assistant folder beside OyudentWarehouse.exe. The reader uses Windows PowerShell and WinRT OCR. Model inference runs locally for invoice recognition and translation.
+
+## GPU learning on Windows
+
+Turn on Local AI, then GPU learning. This option requires the CUDA build of PyTorch in Unsloth Studio. OY_TRAIN_PYTHON can point to a compatible Python executable. The app checks the GPU at startup. If hardware checks fail, GPU functions stay off. OCR and manual matching remain available when supported.
+
+After reviewing the extracted product lines, select Learn reviewed matches, or post a reviewed receipt while learning is enabled. The app keeps up to 256 distinct supplier product names and codes with the selected variant ID. Later confirmations replace earlier mappings. Only structured rows with a selected variant and no pending disagreement qualify.
+
+The local Python worker trains a small kernel classifier on the GPU from text features. Qwen and Gemma remain unchanged. For an unrecognized line, the app offers a learned suggestion when scores are sufficiently distinct. Select the suggestion to use it. The model never posts stock. History shows saved matches, Train now retrains and Swap with previous model reverses a training update. When enough examples exist, the display compares the trained matcher and nearest text similarity on held-out examples. Small samples cannot establish real-world accuracy. Turning learning off stops training and suggestions and keeps the local history. Reset demo removes local training data along with both branches.
+
+
+## Data and tests
+
+Demo data stays in %APPDATA%/Oyudent/WarehouseDemo/v47.json, with read support for older snapshots. Signed-in drafts, approved language data and local maps use separate account files under the accounts-v47 subfolder. Signing out removes the active session and detaches server balances from the screens. A browser stores its local notes in IndexedDB.
+
+The new dashboard uses [the API client](API-COVERAGE.md) and Flutter data adapters. No old warehouse dashboard, AI web editor, separate localhost server or old project checkout is required.
+
+```powershell
+flutter test
+dart analyze lib test
+node --test test/brand_reader_test.mjs
+```
+
+API tests use mock responses. The optional hardware and filesystem tests require a separate opt-in. No live account or stock update is needed to run the test suite.
+

@@ -1,0 +1,24 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Oyudent Warehouse · Edge",
+      "type": "msedge",
+      "request": "launch",
+      "url": "http://127.0.0.1:8799/",
+      "webRoot": "${workspaceFolder}/web",
+      "preLaunchTask": "Warehouse: Flutter web server",
+      "runtimeArgs": [
+        "--no-first-run"
+      ],
+      "userDataDir": "${workspaceFolder}/.dart_tool/warehouse-edge"
+    },
+    {
+      "name": "Oyudent Warehouse · Flutter Windows",
+      "type": "dart",
+      "request": "launch",
+      "program": "lib/main.dart",
+      "deviceId": "windows"
+    }
+  ]
+}

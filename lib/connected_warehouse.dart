@@ -1,0 +1,992 @@
+import 'package:flutter/foundation.dart' show compute, kIsWeb;
+
+import 'catalog_options.dart' show CatalogOption, choiceKey;
+import 'main.dart' show Locations, References;
+import 'stock.dart';
+import 'warehouse_api.dart';
+import 'warehouse_api_branches.dart';
+
+export 'warehouse_api_branches.dart' show ConnectedBranch;
+
+typedef _Row = WarehouseApiRow;
+
+String _read(Map? row, String keys) {
+  for (final key in keys.split(' ')) {
+    final value = row?[key];
+    if (value is! String && value is! num) continue;
+    final s = value.toString().trim();
+    if (s.isNotEmpty && s != 'null') return s;
+  }
+  return '';
+}
+
+Map? _map(Object? raw) => raw is Map ? raw : null;
+Iterable<_Row> _rows(Object? raw) =>
+    raw is List ? raw.whereType<_Row>() : const [];
+String _normalized(String s) => s.trim().toLowerCase();
+
+/// Resolve branch identity before reading any catalog, balances or references.
+/// Never use directory position or a fallback demo branch.
+class ConnectedWarehouse {
+  ConnectedWarehouse(this.api);
+  final WarehouseApi api;
+  final _ids = <String, Branch>{};
+
+  Future<List<ConnectedBranch>> branchChoices() async {
+    _ids.clear();
+    final choices = connectedBranches(await api.branches());
+    if (choices.isEmpty) {
+      throw const WarehouseApiException(
+        'No authorized Oyudent or Centech branch could be identified.',
+        'Оюудент эсвэл Сентех салбарын эрх олдсонгүй.',
+      );
+    }
+    for (final choice in choices) {
+      _ids[choice.id] = choice.branch;
+    }
+    return choices;
+  }
+
+  /// Only use the convenience map when each company has one directory ID.
+  /// A caller with multiple sites must present [branchChoices] for selection.
+  Future<Map<Branch, String>> branches() async {
+    final choices = await branchChoices();
+    final result = <Branch, String>{};
+    for (final choice in choices) {
+      if (result.containsKey(choice.branch)) {
+        throw const WarehouseApiException(
+          'Select a warehouse branch to continue.',
+          'Үргэлжлүүлэхийн тулд агуулахын салбараа сонгоно уу.',
+        );
+      }
+      result[choice.branch] = choice.id;
+    }
+    return Map.unmodifiable(result);
+  }
+
+  Future<ConnectedStock> load(Branch branch, String branchId) async {
+    if (_ids.isEmpty) await branchChoices();
+    if (_ids[branchId] != branch) {
+      throw const WarehouseApiException(
+        'This branch is unavailable.',
+        'Салбарын эрхээ шалгана уу.',
+      );
+    }
+    final scope = branchId;
+    final warnings = <String>[];
+    final failures = <String, WarehouseApiException>{};
+    Future<List<_Row>> optional(
+      String title,
+      Future<List<_Row>> Function() request,
+    ) async {
+      try {
+        return await request();
+      } on WarehouseApiException catch (e) {
+        failures[title] = e;
+        warnings.add('$title unavailable · ${e.message(false)}');
+        return [];
+      }
+    }
+
+    Future<_Row> places() async {
+      try {
+        return await api.locationData(scope);
+      } on WarehouseApiException catch (e) {
+        warnings.add('Shelves · ${e.message(false)}');
+        return {
+          'warehouses': await optional(
+            'Warehouses',
+            () => api.warehouses(scope),
+          ),
+        };
+      }
+    }
+
+    // Registration and the reference editor in 1.7.3 use different routes.
+    // Ask for the full directory only when the small dropdown has no data.
+    Future<List<_Row>> categories(String group) async {
+      try {
+        final rows = await api.refs(scope, group);
+        if (rows.isNotEmpty) return rows;
+      } on WarehouseApiException catch (error) {
+        if (!const {404, 405}.contains(error.statusCode)) rethrow;
+      }
+      return api.referenceList(scope, group);
+    }
+
+    final references = <String, Future<List<_Row>> Function()>{
+      'manufacturer': () => api.partners(scope),
+      'manufacturerRecords': () =>
+          api.referenceList(scope, 'PRODUCT_MANUFACTURER'),
+      'country': () => api.referenceList(scope, 'COUNTRY'),
+      'parent': () => categories('PRODUCT_PARENT_CATEGORY'),
+      'category': () => categories('PRODUCT_CATEGORY'),
+      'color': () => api.refs(scope, 'PRODUCT_COLOR'),
+      'size': () => api.refs(scope, 'PRODUCT_SIZE'),
+      'unit': () => api.refs(scope, 'PRODUCT_UNIT'),
+    };
+    final response = await Future.wait<Object>([
+      optional('Catalog', () => api.products(scope)),
+      optional('Variants', () => api.variants(scope)),
+      optional('Stock balances', () => api.stocks(scope)),
+      places(),
+      for (final entry in references.entries) optional(entry.key, entry.value),
+    ]);
+    final catalogError = failures['Catalog'],
+        stockError = failures['Stock balances'];
+    if (catalogError != null && stockError != null) {
+      throw WarehouseApiException(
+        'Catalog and stock unavailable. ${stockError.message(false)}',
+        'Каталог, үлдэгдэл ачаалагдсангүй. ${stockError.message(true)}',
+      );
+    }
+    final input = (
+      branch: branch,
+      id: branchId,
+      warnings: warnings,
+      groups: references.keys.toList(),
+      response: response,
+    );
+    // Build the large stock/variant indexes away from the UI thread. Only
+    // response data crosses the isolate boundary, never the HTTP client.
+    final count = response.whereType<List>().fold<int>(
+      0,
+      (n, rows) => n + rows.length,
+    );
+    final result = !kIsWeb && count >= 1500
+        ? await compute(_buildCatalog, input, debugLabel: 'Warehouse catalog')
+        : _buildCatalog(input);
+    return result
+      ..api = api
+      ..catalogAvailable = catalogError == null
+      ..stockAvailable = stockError == null;
+  }
+}
+
+ConnectedStock _buildCatalog(
+  ({
+    Branch branch,
+    String id,
+    List<String> warnings,
+    List<String> groups,
+    List<Object> response,
+  })
+  input,
+) {
+  final response = input.response;
+  final result = ConnectedStock._(input.branch, input.id, input.warnings);
+  var index = 4;
+  for (final key in input.groups) {
+    result._loadGroup(key, response[index++] as List<_Row>);
+  }
+  final locations = response[3] as _Row;
+  result._loadPlaces(locations);
+  result._loadBook(
+    response[0] as List<_Row>,
+    response[1] as List<_Row>,
+    response[2] as List<_Row>,
+    _rows(locations['rows']),
+  );
+  result._pairManufacturers();
+  return result;
+}
+
+// Only expose references that can be resolved back to this server's codes.
+class _ConnectedReferences extends References {
+  final labels = <(String, String), CatalogOption>{};
+
+  @override
+  List<CatalogOption> options(String group, Branch branch, StockBook stock) {
+    final field = key(group, branch);
+    final values = {
+      ...?added[field]?.keys,
+      if (group == 'weight')
+        for (final v in stock.variants)
+          if (v.weight.isNotEmpty) v.weight,
+    };
+    return [
+      for (final value in values)
+        if (!(hidden[field]?.contains(value) ?? false))
+          labels[(group, value)] ?? CatalogOption(value),
+    ];
+  }
+}
+
+// The offline constructor always installs a main warehouse. A live account
+// should see that name only if it really appears in the authorized directory.
+class _ConnectedLocations extends Locations {
+  final realMain = <Branch>{};
+  @override
+  List<String> warehouses(Branch b) => super
+      .warehouses(b)
+      .where((name) => name != Locations.main || realMain.contains(b))
+      .toList();
+}
+
+class ConnectedStock {
+  ConnectedStock._(this.branch, this.branchId, this.warnings);
+  late final WarehouseApi api;
+  final Branch branch;
+  final String branchId;
+  String get scope => branchId;
+  final List<String> warnings;
+  late final bool catalogAvailable;
+  late final bool stockAvailable;
+  final _refs = _ConnectedReferences();
+  References get refs => _refs;
+  final _sites = _ConnectedLocations();
+  Locations get locations => _sites;
+  late final StockBook book;
+
+  final _codes = <String, Map<String, String>>{},
+      _labels = <String, Map<String, String>>{};
+  final _referenceRows = <(String, String), _Row>{};
+  final _manufacturerNames = <String, String>{};
+  final _unlinked = <String, _Row>{};
+  List<_Row> _manufacturers = const [];
+  final _warehouses = <String, String>{}, _shelves = <String, String>{};
+  final _warehouseNames = <String, String>{},
+      _shelfNames = <String, String>{},
+      _shelfWarehouses = <String, String>{};
+  final _products = <String, _Row>{},
+      _variants = <String, _Row>{},
+      _stocks = <String, _Row>{};
+  final _variantIds = <String, String>{};
+  final _displayProducts = <String>{}, _displayVariants = <String>{};
+  final _byPair = <(String, String), String>{};
+  final _parents = <String, Set<String>>{};
+  // A stock row only tells us that one variant has been received. It says
+  // nothing about the other variants registered for this product.
+  final _listedProducts = <String>{};
+  final _pendingVariants = <String, Future<void>>{};
+
+  bool needsVariantsFor(Product product) =>
+      productId(product).isNotEmpty && !_listedProducts.contains(product.id);
+
+  /// Warehouse 1.7.3 resolves missing catalog variants when a product is
+  /// selected. Avoid sending a separate HTTP request for every catalog row.
+  Future<void> loadVariantsFor(Product product) {
+    if (!needsVariantsFor(product) || !book.products.contains(product)) {
+      return Future.value();
+    }
+    return _pendingVariants.putIfAbsent(
+      product.id,
+      () => _loadProductVariants(product).whenComplete(() {
+        _pendingVariants.remove(product.id);
+      }),
+    );
+  }
+
+  Future<void> _loadProductVariants(Product product) async {
+    final rows = await api.variants(scope, productId: product.id);
+    final added = <String>[];
+    for (final row in rows) {
+      final pair = (product.id, row['id'] as String);
+      final exists = _byPair.containsKey(pair);
+      _variant(product.id, row);
+      final key = _byPair[pair];
+      if (!exists && key != null) added.add(key);
+    }
+    // Receipt lines and lots retain their original objects and references.
+    if (added.isNotEmpty) {
+      final variants = _selectableVariants(
+        keys: added,
+        existing: book.variants,
+      );
+      book.variants.addAll(variants.map((v) => Variant.fromJson(v, product)));
+    }
+    _listedProducts.add(product.id);
+  }
+
+  String code(String group, String label) =>
+      _codes[group]?[choiceKey(group, label)] ?? '';
+  String warehouseId(String warehouseName) =>
+      _warehouses[_normalized(warehouseName)] ?? '';
+  String locationId(String shelf) => _shelves[_normalized(shelf)] ?? '';
+  String warehouseIdForShelf(String shelf) =>
+      _shelfWarehouses[_normalized(shelf)] ?? '';
+  String productId(Product product) =>
+      _products.containsKey(product.id) &&
+          !_displayProducts.contains(product.id)
+      ? product.id
+      : '';
+  String variantId(Variant variant) => _displayVariants.contains(variant.id)
+      ? ''
+      : _variantIds[variant.id] ?? '';
+  String stockId(Item item) => _displayVariants.contains(item.spec.id)
+      ? ''
+      : _read(_stocks[item.id], 'stock_id stockId stockID id');
+  String locationIdForItem(Item item) {
+    final location = _read(_stocks[item.id], 'location_id locationId');
+    return location.isEmpty ? locationId(item.shelf) : location;
+  }
+
+  List<CatalogOption> editorChoices(String group) => [
+    ...refs.options(group, branch, book),
+    if (group == 'manufacturer')
+      for (final entry in _unlinked.entries) _option(entry.key, entry.value),
+  ];
+
+  WarehouseApiRow? referenceData(String group, String label) {
+    final row =
+        (group == 'manufacturer' ? _unlinked[label] : null) ??
+        _referenceRows[(group, code(group, label))];
+    return row == null ? null : Map.of(row);
+  }
+
+  WarehouseApiRow productData(Product product) =>
+      Map.of(_products[product.id] ?? {});
+  WarehouseApiRow variantData(Variant variant) =>
+      Map.of(_variants[variant.id] ?? {});
+  WarehouseApiRow stockData(Item item) => Map.of(_stocks[item.id] ?? {});
+
+  String _referenceName(_Row row) => _read(
+    row,
+    'name mn_name mnName title english_name en_name englishName partner_name partnerName supplier_name supplierName manufacturer_name manufacturerName',
+  );
+
+  CatalogOption _option(String name, _Row row, [String parent = '']) {
+    final mn = _read(row, 'mn_name mnName');
+    final en = _read(row, 'english_name en_name englishName');
+    final code = _read(row, 'code id');
+    return CatalogOption(
+      name,
+      en: en.isEmpty || name.endsWith(' · $code') ? name : en,
+      mn: mn.isEmpty || name.endsWith(' · $code') ? name : mn,
+      aliases: '$code $parent ${_referenceName(row)} $mn $en',
+    );
+  }
+
+  // A manufacturer reference is editable by its own ID. Registration needs
+  // a supplier code from a partner or an existing product, never a guessed ID.
+  void _pairManufacturers() {
+    for (final row in _manufacturers) {
+      final rawCode = _read(row, 'code');
+      final name = _referenceName(row);
+      if (name.isEmpty && rawCode.isEmpty) continue;
+      final value = _labels['manufacturer']!.containsKey(rawCode)
+          ? rawCode
+          : code('manufacturer', name);
+      final key = ('manufacturer', value);
+      if (value.isNotEmpty && !_referenceRows.containsKey(key)) {
+        _referenceRows[key] = row;
+      } else {
+        var label = name.isEmpty ? rawCode : name;
+        if (code('manufacturer', label).isNotEmpty ||
+            _unlinked.containsKey(label)) {
+          label = '$label · ${_read(row, 'id code')}';
+        }
+        _unlinked[label] = row;
+      }
+    }
+    _manufacturers = const [];
+    _manufacturerNames.clear();
+  }
+
+  void _loadGroup(String group, List<_Row> rows) {
+    if (group == 'manufacturerRecords') {
+      _manufacturers = rows;
+      for (final row in rows) {
+        final code = _read(row, 'code');
+        final name = _referenceName(row);
+        if (code.isNotEmpty && name.isNotEmpty) _manufacturerNames[code] = name;
+      }
+      return;
+    }
+    final codes = _codes[group] = {}, labels = _labels[group] = {};
+    final entries = refs.added[refs.key(group, branch)] = {};
+    for (final row in rows) {
+      final value = _read(row, 'code id');
+      if (value.isEmpty || labels.containsKey(value)) continue;
+      var name = _referenceName(row);
+      if (name.isEmpty) name = value;
+      if (codes.containsKey(choiceKey(group, name))) name = '$name · $value';
+      labels[value] = name;
+      if (group != 'manufacturer') _referenceRows[(group, value)] = row;
+      codes[choiceKey(group, name)] = value;
+      final parent = _read(
+        row,
+        'additional parent_category_code parentCategoryCode',
+      );
+      entries[name] = group == 'category'
+          ? (_labels['parent']?[parent] ?? parent)
+          : '';
+      _refs.labels[(group, name)] = _option(name, row, entries[name]!);
+    }
+    for (final value in labels.keys) {
+      codes.putIfAbsent(choiceKey(group, value), () => value);
+    }
+  }
+
+  String _label(String group, String code, String name) {
+    final known = _labels[group]?[code];
+    if (known != null) return known;
+    if (code.isNotEmpty) {
+      var display = name.isEmpty
+          ? (group == 'manufacturer' ? _manufacturerNames[code] ?? code : code)
+          : name;
+      final codes = _codes[group] ??= {};
+      final conflict = codes[choiceKey(group, display)];
+      if (conflict != null && conflict != code) display = '$display · $code';
+      codes[choiceKey(group, display)] = code;
+      (_labels[group] ??= {})[code] = display;
+      (refs.added[refs.key(group, branch)] ??= {}).putIfAbsent(
+        display,
+        () => '',
+      );
+      return display;
+    }
+    return name;
+  }
+
+  void _loadPlaces(_Row data) {
+    final empty = StockBook.empty();
+    for (final row in _rows(data['warehouses'])) {
+      final id = _read(row, 'id warehouse_id warehouseId');
+      if (id.isEmpty || _warehouseNames.containsKey(id)) continue;
+      var name = _read(row, 'name warehouse_name warehouseName code');
+      if (name.isEmpty) name = id;
+      if (Locations.same(name, 'Үндсэн агуулах') ||
+          Locations.same(name, Locations.main)) {
+        name = Locations.main;
+      }
+      if (_warehouses.containsKey(_normalized(name))) name = '$name · $id';
+      if (name == Locations.main) {
+        _sites.realMain.add(branch);
+      } else {
+        locations.addWarehouse(branch, name, address: _read(row, 'address'));
+      }
+      _warehouseNames[id] = name;
+      _warehouses[_normalized(name)] = id;
+    }
+    for (final row in _rows(data['locations'])) {
+      final id = _read(row, 'id location_id locationId');
+      final owner = _read(row, 'warehouse_id warehouseId');
+      final warehouse = _warehouseNames[owner];
+      if (warehouse == null || id.isEmpty || _shelfNames.containsKey(id)) {
+        continue;
+      }
+      var code = _read(row, 'code location_code locationCode name');
+      if (code.isEmpty) code = id;
+      if (_shelves.containsKey(_normalized(code))) code = '$code · $warehouse';
+      if (_shelves.containsKey(_normalized(code))) code = '$code · $id';
+      locations.addShelf(branch, empty, warehouse, code);
+      _shelfNames[id] = code;
+      _shelves[_normalized(code)] = id;
+      _shelfWarehouses[_normalized(code)] = owner;
+    }
+  }
+
+  void _variant(String parent, _Row row, {bool catalog = false}) {
+    final id = _read(
+      row,
+      'product_variant_id variant_id variantId productVariantId id',
+    );
+    if (parent.isEmpty || id.isEmpty || !_products.containsKey(parent)) return;
+    final owner = _read(row, 'product_id productId');
+    if (owner.isNotEmpty && owner != parent) return;
+    if (catalog) _listedProducts.add(parent);
+    final key = _byPair.putIfAbsent((parent, id), () {
+      var name = id;
+      if (_variantIds.containsKey(name)) name = '$parent/$id';
+      while (_variantIds.containsKey(name)) {
+        name = '@$name';
+      }
+      return name;
+    });
+    (_parents[id] ??= {}).add(parent);
+    _variantIds[key] = id;
+    final result = _variants[key] ??= {};
+    for (final field in row.entries) {
+      if (field.value != null && field.value != '') {
+        result[field.key] = field.value;
+      }
+    }
+    result['id'] = id;
+    result['product_id'] = parent;
+  }
+
+  // Product details can include the linked object instead of flat fields.
+  String _productReference(
+    _Row product,
+    String group,
+    String codes,
+    String names,
+    Map? nested,
+  ) {
+    final value = _read(product, codes);
+    final name = _read(product, names);
+    return _label(
+      group,
+      value.isNotEmpty ? value : _read(nested, 'code'),
+      name.isNotEmpty
+          ? name
+          : _read(nested, 'name mn_name mnName title english_name en_name'),
+    );
+  }
+
+  _Row _productJson(String id, _Row row) {
+    final name = _read(
+      row,
+      'name product_name productName title product_display_name mnName mn_name product_mn_name english_name en_name name_en',
+    );
+    final description = _read(row, 'description');
+    final split = RegExp(
+      r'^MN:\s*(.*?)\s*\n+EN:\s*(.*)$',
+      dotAll: true,
+    ).firstMatch(description);
+    final en = _read(
+      row,
+      'descriptionEn description_en en_description englishDescription',
+    );
+    final mn = _read(
+      row,
+      'descriptionMn description_mn mn_description mongolianDescription',
+    );
+    return {
+      'id': id,
+      'name': name.isEmpty ? id : name,
+      'code': _read(
+        row,
+        'code product_code productCode refNumber ref_number reference ref sku',
+      ),
+      'mongolianName': _read(
+        row,
+        'mn_name mnName product_mn_name mongolianName',
+      ),
+      'category': _productReference(
+        row,
+        'category',
+        'categoryCode category_code',
+        'category_name categoryName category',
+        _map(row['category']),
+      ),
+      'manufacturer': _productReference(
+        row,
+        'manufacturer',
+        'supplierCode supplier_code manufacturer_code manufacturerCode',
+        'supplier_name supplierName manufacturer_name manufacturerName partner_name partnerName brand manufacturer supplier',
+        _map(row['supplier']) ??
+            _map(row['manufacturer']) ??
+            _map(row['partner']),
+      ),
+      'country': _productReference(
+        row,
+        'country',
+        'countryCode country_code',
+        'country countryName country_name',
+        _map(row['country']),
+      ),
+      'descriptionEn': en.isNotEmpty ? en : split?[2] ?? '',
+      'descriptionMn': mn.isNotEmpty ? mn : split?[1] ?? description,
+    };
+  }
+
+  int _money(_Row row, String keys) {
+    final val = num.tryParse(_read(row, keys));
+    if (val == null || !val.isFinite || val < 0) return 0;
+    if (val != val.round()) {
+      _warn('Fractional MNT amounts are rounded for display.');
+    }
+    return val.round();
+  }
+
+  void _warn(String value) {
+    if (!warnings.contains(value)) warnings.add(value);
+  }
+
+  _Row _variantJson(String key, _Row row) {
+    final size = _label(
+      'size',
+      _read(row, 'sizeCode size_code'),
+      _read(row, 'size_name sizeName size'),
+    );
+    final color = _label(
+      'color',
+      _read(row, 'colorCode color_code'),
+      _read(row, 'color_name colorName color'),
+    );
+    final unit = _label(
+      'unit',
+      _read(row, 'unitCode unit_code'),
+      _read(row, 'unit_name unitName unit'),
+    );
+    final weight = _read(row, 'weight');
+    final label = _read(row, 'variant_name variantName label name');
+    final ref = _read(
+      row,
+      'ref ref_number refNumber reference sku product_variant_code variant_code variantCode code',
+    );
+    final report =
+        row['include_in_stock_report'] ??
+        row['includeInStockReport'] ??
+        row['includeHealth'];
+    return {
+      'id': key,
+      'productId': row['product_id'],
+      'label': VariantInput(
+        label: label,
+        size: size,
+        color: color,
+        weight: weight,
+      ).displayLabel,
+      'ref': ref,
+      'barcode': _read(row, 'barCode barcode bar_code'),
+      'size': size,
+      'color': color,
+      'weight': weight,
+      'unit': unit,
+      'salePrice': _money(
+        row,
+        'net_unit_price netUnitPrice sale_price salePrice',
+      ),
+      'includeHealth': const {true, 1, '1', 'true'}.contains(report),
+    };
+  }
+
+  // The receipt picker stores one reference per line. Reuse a server code
+  // only when it identifies one variant, then fall back to its stable ID.
+  List<_Row> _selectableVariants({
+    Iterable<String>? keys,
+    Iterable<Variant> existing = const [],
+  }) {
+    final rows = [
+      for (final key in keys ?? _variants.keys)
+        _variantJson(key, _variants[key]!),
+    ];
+    final owners = <String, String?>{};
+    void reserve(String code, String owner) {
+      final key = _normalized(code);
+      if (key.isEmpty) return;
+      owners.update(
+        key,
+        (id) => owner == id ? id : null,
+        ifAbsent: () => owner,
+      );
+    }
+
+    for (final v in existing) {
+      reserve(v.ref, v.id);
+      reserve(v.barcode, v.id);
+    }
+    for (final row in rows) {
+      reserve(row['ref'], row['id']);
+      reserve(row['barcode'], row['id']);
+    }
+    for (final row in rows) {
+      final id = row['id'] as String;
+      bool unique(String value) => owners[_normalized(value)] == id;
+      if (unique(row['ref'])) continue;
+      if (unique(row['barcode'])) {
+        row['ref'] = row['barcode'];
+        continue;
+      }
+      var label = id;
+      while (owners.containsKey(_normalized(label))) {
+        label = '#$label';
+      }
+      owners[_normalized(label)] = id;
+      row['ref'] = label;
+    }
+    return rows;
+  }
+
+  int? _quantity(_Row row) {
+    final n = num.tryParse(
+      _read(row, 'quantity qty available_quantity availableQuantity'),
+    );
+    if (n == null || !n.isFinite || n != n.truncate()) return null;
+    return n.toInt();
+  }
+
+  void _loadBook(
+    List<_Row> products,
+    List<_Row> variants,
+    List<_Row> stocks,
+    Iterable<_Row> placements,
+  ) {
+    for (final row in products) {
+      final id = _read(row, 'product_id productId id');
+      if (id.isEmpty) continue;
+      _products[id] = {...row, 'id': id};
+      for (final variant in catalogVariantRows(row)) {
+        _variant(id, variant, catalog: true);
+      }
+    }
+    for (final row in variants) {
+      final parent = row['product_id'] as String;
+      // A receiving account may see a registered variant in the selected
+      // branch before its parent appears in the lightweight product list.
+      // Keep that link even when the product has never had a stock balance.
+      _products.putIfAbsent(
+        parent,
+        () => {
+          if (row['product'] is _Row) ...row['product'] as _Row,
+          'id': parent,
+          for (final key in const [
+            'product_name',
+            'productName',
+            'product_display_name',
+            'product_mn_name',
+            'product_code',
+            'productCode',
+            'supplier_name',
+            'supplierName',
+            'supplier_code',
+            'supplierCode',
+            'manufacturer_name',
+            'manufacturer_code',
+            'country_name',
+            'country_code',
+            'category_name',
+            'category_code',
+          ])
+            if (row[key] != null && row[key] != '') key: row[key],
+        },
+      );
+      _variant(parent, row, catalog: true);
+    }
+
+    // A shelf balance is an allocation of an available stock row. It must
+    // never be added to the stock total a second time.
+    final split = <String, List<_Row>>{};
+    for (final place in placements) {
+      final id = _read(place, 'stock_id stockId stockID');
+      if (id.isNotEmpty) (split[id] ??= []).add(place);
+    }
+    final counts = <String, int>{};
+    for (final row in stocks) {
+      final id = _read(row, 'stock_id stockId stockID id');
+      counts[id] = (counts[id] ?? 0) + 1;
+    }
+    final items = <_Row>[];
+    var unsupported = 0, unlinked = 0;
+    for (final row in stocks) {
+      final qty = _quantity(row);
+      if (qty == null) {
+        unsupported++;
+        continue;
+      }
+      final sid = _read(row, 'stock_id stockId stockID id');
+      final nestedProduct = _map(row['product']);
+      var nested = _map(
+        row['variant'] ?? row['product_variant'] ?? row['productVariant'],
+      );
+      var variant = _read(
+        row,
+        'variant_id variantId product_variant_id productVariantId',
+      );
+      var product = _read(row, 'product_id productId');
+      final owner = _read(nested, 'product_id productId');
+      final nestedVariant = _read(
+        nested,
+        'product_variant_id productVariantId variant_id variantId id',
+      );
+      final productOwner = _read(nestedProduct, 'product_id productId id');
+      if (product.isEmpty) product = productOwner;
+      // A mismatching embedded variant cannot override the flat stock IDs.
+      if (product.isNotEmpty && owner.isNotEmpty && owner != product ||
+          variant.isNotEmpty &&
+              nestedVariant.isNotEmpty &&
+              nestedVariant != variant) {
+        nested = null;
+      }
+      if (nested != null) {
+        if (variant.isEmpty) variant = nestedVariant;
+        if (product.isEmpty) product = owner;
+      }
+      if (product.isEmpty) product = _parents[variant]?.singleOrNull ?? '';
+      final linked = product.isNotEmpty && variant.isNotEmpty;
+      // Preserve real balances even when the server omits catalog links.
+      // The local display keys below are never exposed as submission IDs.
+      if (!linked) unlinked++;
+      if (product.isEmpty) {
+        product = '@stock/${items.length}';
+        while (_products.containsKey(product)) {
+          product = '@$product';
+        }
+        _displayProducts.add(product);
+      }
+      if (variant.isEmpty) {
+        variant = '@balance/${items.length}';
+        while (_parents.containsKey(variant)) {
+          variant = '@$variant';
+        }
+      }
+      final productFields = {
+        if (productOwner.isEmpty || productOwner == product)
+          ...Map<String, dynamic>.from(nestedProduct ?? {}),
+        'id': product,
+        'product_name': _read(
+          row,
+          'product_name productName product_display_name product name',
+        ),
+        'product_code': _read(row, 'product_code productCode'),
+        'product_mn_name': _read(row, 'product_mn_name mnName mn_name'),
+        'supplier_name': _read(
+          row,
+          'supplier_name supplierName manufacturer_name manufacturerName partner_name brand',
+        ),
+        'supplier_code': _read(row, 'supplier_code supplierCode'),
+        'category_name': _read(row, 'category_name categoryName category'),
+        'category_code': _read(row, 'category_code categoryCode'),
+      };
+      final meta = _products.putIfAbsent(product, () => {'id': product});
+      for (final entry in productFields.entries) {
+        if (_read(meta, entry.key).isEmpty &&
+            entry.value != null &&
+            entry.value != '') {
+          meta[entry.key] = entry.value;
+        }
+      }
+      final fallback = {
+        'variant_name': _read(row, 'variant_name variantName'),
+        'barcode': _read(row, 'barcode barCode'),
+        for (final k in [
+          'color',
+          'size',
+          'unit',
+          'weight',
+          'unit_name',
+          'unit_code',
+          'size_name',
+          'size_code',
+          'color_name',
+          'color_code',
+          'ref_number',
+          'refNumber',
+          'sku',
+          'include_in_stock_report',
+        ])
+          if (row[k] != null) k: row[k],
+        if (nested != null) ...Map<String, dynamic>.from(nested),
+        'id': variant,
+        'product_id': product,
+      };
+      if (!_byPair.containsKey((product, variant))) _variant(product, fallback);
+      final variantKey = _byPair[(product, variant)];
+      if (variantKey == null) {
+        _warn('An invalid variant link was excluded.');
+        continue;
+      }
+      if (!linked) _displayVariants.add(variantKey);
+      final spec = _variants[variantKey]!;
+      for (final field in fallback.entries) {
+        if (field.value != null && field.value != '') {
+          spec.putIfAbsent(field.key, () => field.value);
+        }
+      }
+      final warehouse = _read(row, 'warehouse_id warehouseId');
+      void add(int amount, _Row? place) {
+        final location = _read(place ?? row, 'location_id locationId');
+        var shelf =
+            _shelfNames[location] ??
+            _read(place ?? row, 'location_code locationCode shelf shelf_code');
+        if (warehouse.isNotEmpty &&
+            warehouseIdForShelf(shelf).isNotEmpty &&
+            warehouseIdForShelf(shelf) != warehouse) {
+          shelf = '';
+        }
+        final merged = <String, dynamic>{...row, ...?place};
+        final rawDate = _read(
+          merged,
+          'expiration_date expirationDate expiry_date expiryDate expire_date expireDate expiry end_date',
+        );
+        final date = rawDate.isEmpty
+            ? null
+            : DateTime.tryParse(rawDate.split(RegExp('[ T]')).first);
+        if (rawDate.isNotEmpty && date == null) {
+          _warn('Some stock expiry dates could not be read.');
+        }
+        final minimum = _read(
+          row,
+          'quantity_minimum quantityMinimum minimum min_quantity minimum_quantity',
+        );
+        final minText = minimum.isEmpty
+            ? _read(_products[product], 'quantity_minimum quantityMinimum')
+            : minimum;
+        String id = sid;
+        if (id.isEmpty || _stocks.containsKey(id)) {
+          id = '$sid/$warehouse/$location/${items.length}';
+        }
+        while (_stocks.containsKey(id)) {
+          id = '@$id';
+        }
+        _stocks[id] = {
+          ...merged,
+          if (sid.isNotEmpty) 'stock_id': sid,
+          'quantity': amount,
+        };
+        items.add({
+          'id': id,
+          'branch': branch.name,
+          'variantId': variantKey,
+          'qty': amount,
+          'lot': _read(
+            merged,
+            'batch_number batchNumber lot_number lotNumber lot_no lot',
+          ),
+          'shelf': shelf,
+          'price': _money(row, 'unit_cost unitCost cost price'),
+          'expiry': date?.toIso8601String(),
+          'minimum': int.tryParse(minText) ?? 0,
+        });
+      }
+
+      final parts = split[sid] ?? const <_Row>[];
+      if (parts.isEmpty ||
+          counts[sid] != 1 ||
+          _read(row, 'location_id locationId').isNotEmpty) {
+        add(qty, null);
+        continue;
+      }
+      final allocations = <_Row>[];
+      var allocated = 0;
+      for (final part in parts) {
+        final owner = _read(part, 'warehouse_id warehouseId');
+        final location = _read(part, 'location_id locationId');
+        final n = _quantity(part);
+        if (owner.isNotEmpty && warehouse.isNotEmpty && warehouse != owner) {
+          continue;
+        }
+        if (location.isEmpty ||
+            !_shelfNames.containsKey(location) ||
+            n == null ||
+            n <= 0) {
+          continue;
+        }
+        allocations.add(part);
+        allocated += n;
+      }
+      if (allocated > qty) {
+        _warn(
+          'Shelf quantities exceed a stock balance. The balance is shown without a shelf.',
+        );
+        add(qty, null);
+        continue;
+      }
+      for (final part in allocations) {
+        add(_quantity(part)!, part);
+      }
+      if (allocated < qty || allocations.isEmpty) add(qty - allocated, null);
+    }
+    if (unsupported > 0) {
+      warnings.add(
+        '$unsupported balances with fractional or missing quantities were excluded. This view supports whole units.',
+      );
+    }
+    if (unlinked > 0) {
+      warnings.add(
+        '$unlinked balances are read-only because product or variant IDs are missing.',
+      );
+    }
+    book = StockBook.fromJson({
+      'products': [
+        for (final row in _products.entries) _productJson(row.key, row.value),
+      ],
+      'variants': _selectableVariants(),
+      'items': items,
+      'movements': [],
+    }, generateMissingBarcodes: false);
+  }
+}
