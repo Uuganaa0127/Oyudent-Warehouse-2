@@ -54,3 +54,15 @@ go test -count=1 ./pkg/handlers/... ./pkg/core/stockreport ./pkg/core/utils/stoc
 ```
 
 Warehouse 2 дотроос flutter analyze болон flutter test ажиллуулна. Салбарын бодит үлдэгдлийг зөвхөн уншиж тулгах нэмэлт тест tools/live_read_test.dart нь W2_USER, W2_PASSWORD орчны хувьсагч ашиглана.
+
+## Warehouse 2 → Admin Front → PostgreSQL нэгдсэн тест
+
+Төслүүд нэг хавтсанд admin-back, admin-front, Oyudent-Warehouse-2 нэрээр байрласан байна. Flutter болон Admin Front-ийн хамаарлууд суусан, Node орчинд esbuild, jsdom ашиглах боломжтой байна. W2_JSDOM-д jsdom модулийн абсолют замыг зааж болно. Эсвэл admin-front дотроос jsdom шууд олддог бол хувьсагч шаардлагагүй.
+
+Зөвхөн тусгаарласан тестийн PostgreSQL ашиглаж WAREHOUSE_TEST_DSN тохируулна. admin-back дотроос ажиллуулна.
+
+```sh
+W2_FLOW=1 go test -timeout 180s -count=1 -v -run '^TestWarehouse2AdminFlow$' ./pkg/handlers/in_invoice
+```
+
+Тест Flutter дээр тоолсон тоог бэлдэж, StockCountPage-ийн илгээх товчийг дарна. Admin Front-ийн inventory-counts хуудсыг jsdom дотор нээж, тавиур бүрийн тоог шалгаад батлах болон шийдвэр хадгалах товчийг дарна. Бодит Go handler-ууд localhost-оор хүсэлт авна. Нэвтрэлт, хэрэглэгчийн эрх, лавлахын хариуг тестийн өгөгдлөөр орлуулна. PostgreSQL дээрх тайлангийн Preview, гүйлгээний өртөг, тавиур, хяналтын лот, хөдөлгөөний түүхийг тулгаж, Warehouse 2 дээр дахин уншина. Тайланг гаднын систем рүү илгээхгүй.
