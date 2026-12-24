@@ -46,9 +46,10 @@ The signed-in reference editor reads the selected group directly through `/ref-d
 | --- | --- | --- |
 | GET `/warehouse/ref/list` | `warehouses` | Warehouse references |
 | POST `/warehouse/` | `saveWarehouse` | Create by name and address |
+| PUT `/warehouse/:id/layout` | `saveLayout` | Versioned grid, walls, rack dimensions and shelf IDs |
 | GET `/warehouse/locations` | `locationData`, `locations` | Warehouses, shelves, balances and movement history |
 | POST `/warehouse/locations` | `saveLocation` | `kind=save` creates or edits a shelf. `kind=move` moves stock between locations |
-| GET `/order/get-available-stocks` | `stocks` | Available balances by branch |
+| GET `/order/get-available-stocks` | `stocks` | Received balances by branch with only_received=1 and permission-scoped costs |
 | GET `/order/list` | `orders` | Optional `status_code`, including `ORDER_STATUS_PENDING` and `ORDER_STATUS_DELIVERED` |
 | GET `/order/detail/{id}` | `orderDetails` | Normalize `items`, `lines` or `products` to `items` |
 | GET `/order/internal-transfer/list` | `internalTransfers` | Account-level POS comparisons between branches |
@@ -56,7 +57,7 @@ The signed-in reference editor reads the selected group directly through `/ref-d
 | GET `/in-invoice/stock-detail/list` | `stockDetails` | Optional `in_invoice_id` for lines of a selected receipt |
 | POST `/in-invoice/` | `saveReceipt` | Optional `id`, `branchId`, `invoice_number`, `in_invoice_date` and `list` |
 | GET `/warehouse/counts` | `counts` | Count history or report detail by `id` |
-| POST `/warehouse/counts` | `submitCount` | Array of `stock_id`, optional `location_id`, `expected`, `counted`, optional `expiration_date` and UTC `at` |
+| POST `/warehouse/counts` | `submitCount` | Array of `stock_id`, optional `placements` (per-shelf expected, counted and note) or legacy `location_id`, `expected`, `counted`, optional `expiration_date` and UTC `at` |
 | GET `/warehouse/counts/review` | `reviewCounts` | Reports available to the reviewer or detail by `id` |
 | POST `/warehouse/counts/decision` | `decideCount` | `id`, `action` set to `approved` or `rejected`, and `reason` |
 
@@ -75,7 +76,7 @@ Server-only inbox and archive calls are disabled on direct admin connections. Th
 
 ## Connected screens
 
-The signed-in Overview, Inventory, All products, Receipts, Transfers, Warehouses, Stock count and Reference data screens use the selected branch. Incoming invoices stay in the account’s local drafts until confirmation. Saved layouts stay local. New warehouse records and shelf addresses use the API. POS transfers are view-only. A missing server endpoint cannot be replaced by a local balance change. The approval importer is read-only and does not start another app.
+The signed-in Overview, Inventory, All products, Receipts, Transfers, Warehouses, Stock count and Reference data screens use the selected branch. Incoming invoices stay in the account’s local drafts until confirmation. Layouts are versioned on the server. Older servers without layout_version retain local storage. New warehouse records and shelf addresses use the API. POS transfers are view-only. A missing server endpoint cannot be replaced by a local balance change. The approval importer is read-only and does not start another app.
 
 ## Verification
 

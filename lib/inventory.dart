@@ -612,6 +612,105 @@ extension _Inventory on _HomeState {
     );
   }
 
+  Future<void> _moveBalance(Item item) async {
+    final source = w.remote;
+    if (source == null || w.sending || w.onlineBusy) return;
+    final targets = source.moveTargets(item);
+    final from = source.locationIdForItem(item);
+    if (from.isNotEmpty) targets[''] = t('Unassigned', 'Оноогоогүй');
+    if (targets.isEmpty) return;
+    String? destination;
+    int? amount;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, update) => AlertDialog(
+          scrollable: true,
+          title: Text(t('Move stock', 'Тавиур солих')),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                [
+                  item.ref,
+                  item.lot,
+                  item.shelf.isEmpty
+                      ? t('Unassigned', 'Оноогоогүй')
+                      : item.shelf,
+                ].where((s) => s.isNotEmpty).join(' · '),
+              ),
+              gap(16),
+              DropdownButtonFormField<String>(
+                key: const ValueKey('move-destination'),
+                isExpanded: true,
+                decoration: InputDecoration(
+                  labelText: t('Destination', 'Очих тавиур'),
+                ),
+                items: [
+                  for (final e in targets.entries)
+                    DropdownMenuItem(
+                      value: e.key,
+                      child: Text(e.value, overflow: TextOverflow.ellipsis),
+                    ),
+                ],
+                onChanged: (v) => update(() => destination = v),
+              ),
+              gap(12),
+              TextField(
+                key: const ValueKey('move-quantity'),
+                keyboardType: TextInputType.number,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                decoration: InputDecoration(
+                  labelText: t('Quantity', 'Тоо ширхэг'),
+                  helperText: t(
+                    'Available: ${item.qty}',
+                    'Үлдэгдэл: ${item.qty}',
+                  ),
+                ),
+                onChanged: (v) => update(() => amount = int.tryParse(v)),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(t('Cancel', 'Цуцлах')),
+            ),
+            FilledButton(
+              key: const ValueKey('confirm-move'),
+              onPressed:
+                  destination == null ||
+                      amount == null ||
+                      amount! <= 0 ||
+                      amount! > item.qty
+                  ? null
+                  : () => Navigator.pop(ctx, true),
+              child: Text(t('Move', 'Шилжүүлэх')),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok != true || !mounted || w.remote != source) return;
+    final saved = await _saveToServer(context, w, (api, scope) async {
+      if (source != w.remote || scope != source.scope) throw _refreshNeeded;
+      await api.saveLocation(scope, {
+        'kind': 'move',
+        'stock_id': source.stockId(item),
+        'from_id': from.isEmpty ? null : from,
+        'to_id': destination == '' ? null : destination,
+        'expected': item.qty,
+        'quantity': amount,
+      });
+    });
+    if (saved && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(t('Stock moved', 'Байршил шинэчлэгдлээ.'))),
+      );
+    }
+  }
+
   Widget _locationRow(Item item, double width) {
     final narrow = width < 690;
     final lot = item.lot.isEmpty ? '—' : item.lot;
@@ -714,6 +813,19 @@ extension _Inventory on _HomeState {
                 ),
               ),
             ],
+            if (w.connected &&
+                item.qty > 0 &&
+                w.remote?.stockId(item).isNotEmpty == true &&
+                (w.remote!.locationIdForItem(item).isNotEmpty ||
+                    w.remote!.moveTargets(item).isNotEmpty))
+              IconButton(
+                key: ValueKey('move-stock-${item.id}'),
+                tooltip: t('Move stock', 'Тавиур солих'),
+                onPressed: w.sending || w.onlineBusy
+                    ? null
+                    : () => _moveBalance(item),
+                icon: const Icon(Icons.swap_horiz_rounded, color: indigo),
+              ),
             gap(6),
             const Icon(Icons.chevron_right_rounded, size: 18, color: muted),
           ],

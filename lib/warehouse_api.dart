@@ -188,6 +188,20 @@ class WarehouseApi {
         statusCode: 403,
       );
     }
+    if (code == 409 && request.url.path.contains('/warehouse/counts')) {
+      throw const WarehouseApiException(
+        'Stock changed or the report was already reviewed. Refresh before recounting.',
+        'Үлдэгдэл өөрчлөгдсөн эсвэл тайланг шийдвэрлэсэн байна. Шинэчилж шалгана уу.',
+        statusCode: 409,
+      );
+    }
+    if (code == 409 && request.url.path.endsWith('/layout')) {
+      throw const WarehouseApiException(
+        'The warehouse layout changed. Refresh and review your draft.',
+        'Зураглал өөрчлөгдсөн байна. Шинэчилж нооргоо шалгана уу.',
+        statusCode: 409,
+      );
+    }
     if (code == 409) {
       throw const WarehouseApiException(
         'Conflicting record. Refresh and check for duplicates.',
@@ -751,11 +765,32 @@ class WarehouseApi {
     }
   }
 
+  Future<void> saveLayout(
+    String branch,
+    String warehouse,
+    int version,
+    WarehouseApiRow layout,
+  ) async {
+    final result = await _request(
+      http.Request(
+          'PUT',
+          _uri('/warehouse/${_segment(warehouse)}/layout', branch: branch),
+        )
+        ..headers['Content-Type'] = 'application/json'
+        ..bodyBytes = utf8.encode(
+          jsonEncode({'version': version, 'layout': layout}),
+        ),
+      write: true,
+    );
+    final data = result['data'];
+    if (data is! Map || data['version'] != version + 1) throw _uncertain;
+  }
+
   Future<List<WarehouseApiRow>> stocks(String branch) async {
     final rows = await _list(
       '/order/get-available-stocks',
       branch: branch,
-      query: _all,
+      query: {..._all, 'only_received': '1'},
       ownership: _Ownership.stock,
     );
     final result = <WarehouseApiRow>[];
@@ -764,6 +799,11 @@ class WarehouseApi {
       final qty = row['quantity'] ?? row['qty'];
       final invoice =
           row['in_invoice_id'] ?? row['inInvoiceId'] ?? row['invoice_id'];
+      // Go serializes a missing invoice UUID on catalogue-only rows as all zeros.
+      if (_text(invoice) == '00000000-0000-0000-0000-000000000000' &&
+          num.tryParse(_text(qty)) == 0) {
+        continue;
+      }
       if (_text(stockId).isEmpty &&
           _text(invoice).isEmpty &&
           num.tryParse(_text(qty)) == 0) {
@@ -884,7 +924,13 @@ class WarehouseApi {
           throw _invalid;
         }
       }
-      items.add({...item, 'branch_id': _required(branch)});
+      final expiry = _text(item['expiration_date']);
+      items.add({
+        ...item,
+        'branch_id': _required(branch),
+        if (RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(expiry))
+          'expiration_date': '$expiry 00:00',
+      });
     }
     if (items.isEmpty) throw _invalid;
     final result = await _post('/in-invoice/', null, {
@@ -941,6 +987,7 @@ class WarehouseApi {
       body.add({
         'stock_id': _required(row['stock_id']),
         if (row.containsKey('location_id')) 'location_id': row['location_id'],
+        if (row['placements'] != null) 'placements': row['placements'],
         'expected': row['expected'],
         'counted': row['counted'],
         if (row['expiration_date'] != null)
@@ -961,7 +1008,7 @@ class WarehouseApi {
     String reason = '',
   }) async {
     final result = await _post('/warehouse/counts/decision', branch, {
-      'id': _required(id),
+      'id': int.tryParse(_required(id)) ?? id,
       'action': approve ? 'approved' : 'rejected',
       'reason': reason.trim(),
     });

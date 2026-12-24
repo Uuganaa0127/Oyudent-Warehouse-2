@@ -13,7 +13,16 @@ extension _Pagination on WarehouseApi {
     _Ownership ownership = _Ownership.reference,
     String? strictReceipt,
   }) async {
-    final uri = _uri(path, branch: branch, query: query);
+    // Some admin versions use shared catalogue views without a branch_id
+    // column. Their paginator responds with HTTP 200 and items:null. Retry
+    // shared directories only, keeping branch checks on every returned row.
+    const shared = {
+      '/product/list',
+      '/product/variant/list',
+      '/partner/list',
+      '/ref-data/ref/list',
+    };
+    var uri = _uri(path, branch: branch, query: query);
     final params = {...uri.queryParameters};
     int? priorCount;
     Future<List<WarehouseApiRow>?> collect({bool restart = false}) async {
@@ -25,10 +34,23 @@ extension _Pagination on WarehouseApi {
         final target = current == 1 && !restart
             ? uri
             : uri.replace(queryParameters: {...params, 'page': '$current'});
-        final data = await _request(
+        var data = await _request(
           http.Request('GET', target),
           seconds: path.startsWith('/warehouse/counts') ? 60 : 30,
         );
+        if (current == 1 &&
+            !restart &&
+            branch != null &&
+            shared.contains(path) &&
+            data.containsKey('items') &&
+            data['items'] == null &&
+            data['total'] == 0 &&
+            !data.containsKey('errors') &&
+            _matches(data, branch)) {
+          uri = _uri(path, query: query);
+          params.remove('branch_id');
+          data = await _request(http.Request('GET', uri));
+        }
         final page = _ListPage(
           data,
           branch,
@@ -45,7 +67,16 @@ extension _Pagination on WarehouseApi {
         final count = unpaged && page.total == 0 && rows.isNotEmpty
             ? null
             : page.total;
-        final end = current == 1 && page.last == 0 ? null : page.last;
+        // Go retains the default page count even when all rows arrived.
+        final complete =
+            page.number == 0 &&
+            unpaged &&
+            params['no_paginate'] == '1' &&
+            count == rows.length &&
+            count != 0;
+        final end = complete || current == 1 && page.last == 0
+            ? null
+            : page.last;
         total ??= count ?? (restart && end == null ? priorCount : null);
         if (!restart) priorCount = total;
         last ??= end;
@@ -414,7 +445,12 @@ class _ListPage {
               section['page_size'] ??
               section['pageSize'] ??
               section['limit'] ??
-              (pagination ? section['size'] : null),
+              (pagination ||
+                      (section['items'] is List &&
+                          section.containsKey('total_pages') &&
+                          current != null)
+                  ? section['size']
+                  : null),
         );
         total ??= integer(
           section['total_rows'] ??

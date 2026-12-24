@@ -1364,6 +1364,10 @@ class _ServerCountHistoryState extends State<_ServerCountHistory> {
                   summary([
                     '${t('On hand', 'Үлдэгдэл')} ${row['expected'] ?? '—'} → ${t('Counted', 'Тоолсон')} ${row['counted'] ?? '—'}',
                     if (row['delta'] != null) 'Δ ${row['delta']}',
+                    if (row['placements'] is List)
+                      for (final p
+                          in (row['placements'] as List).whereType<Map>())
+                        '\n${p['code'] ?? t("Unassigned", "Оноогоогүй")}  ${p['expected']} → ${p['counted']} ${p['note'] ?? ""}',
                     row['expiration_date'],
                     row['at'],
                   ]),

@@ -86,6 +86,10 @@ class _Fixture {
                     'report_id': 33,
                     'product': 'Reviewed line',
                     'expected': 7,
+                    'placements': [
+                      {'location_id': 'l1', 'expected': 3, 'counted': 4},
+                      {'location_id': 'l2', 'expected': 4, 'counted': 5},
+                    ],
                     'counted': 9,
                     'delta': 2,
                   },
@@ -184,6 +188,13 @@ void main() {
       expect(() => f.w.counts.serverRows(f.w), throwsStateError);
       f.stage(f.w.items.last);
       final combined = f.w.counts.serverRows(f.w).single;
+      expect(
+        combined.remove('placements'),
+        unorderedEquals([
+          {'location_id': 'l1', 'expected': 3, 'counted': 4},
+          {'location_id': 'l2', 'expected': 4, 'counted': 5},
+        ]),
+      );
       expect(combined, {
         'stock_id': 's',
         'counted': 9,
@@ -209,6 +220,7 @@ void main() {
         final post = f.posts.single;
         expect(post.url.path, endsWith('/warehouse/counts'));
         expect(jsonDecode(post.body).single['counted'], 9);
+        expect(jsonDecode(post.body).single['placements'], hasLength(2));
         expect(f.w.counts.draft(f.w.branch), hasLength(failSubmit ? 2 : 0));
         expect(f.w.counts.pending(f.w.branch), isNull);
         expect(f.w.items.map((i) => i.qty), [3, 4]);
@@ -274,7 +286,7 @@ void main() {
         await _tap(tester, 'confirm-count-decision');
         expect(f.posts.single.url.path, endsWith('/warehouse/counts/decision'));
         expect(jsonDecode(f.posts.single.body), {
-          'id': '33',
+          'id': 33,
           'action': approve ? 'approved' : 'rejected',
           'reason': approve ? '' : 'Recount',
         });

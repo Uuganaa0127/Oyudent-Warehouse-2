@@ -140,6 +140,34 @@ class ConnectedWarehouse {
         'Каталог, үлдэгдэл ачаалагдсангүй. ${stockError.message(true)}',
       );
     }
+    // The order endpoint exposes sale prices. Only use receipt costs for valuation.
+    final balances = response[2] as List<_Row>;
+    bool missingCost(_Row r) =>
+        _read(r, 'unit_cost unitCost cost').isEmpty &&
+        _read(r, 'in_invoice_id inInvoiceId invoice_id').isNotEmpty;
+    if (balances.any(missingCost)) {
+      final details = await optional(
+        'Receipt costs',
+        () => api.stockDetails(scope),
+      );
+      final costs = {
+        for (final d in details)
+          if (_read(d, 'id stock_id').isNotEmpty &&
+              _read(d, 'branch_id branchId') == scope)
+            _read(d, 'id stock_id'): d,
+      };
+      for (final r in balances.where(missingCost)) {
+        final d = costs[_read(r, 'stock_id stockId stockID id')];
+        if (d != null &&
+            _read(d, 'in_invoice_id inInvoiceId') ==
+                _read(r, 'in_invoice_id inInvoiceId invoice_id')) {
+          r['unit_cost'] = d['unit_cost'];
+        }
+      }
+      if (balances.any(missingCost)) {
+        warnings.add('Зарим лотын өртөг дутуу. Нийт өртөг бүрэн бус байна.');
+      }
+    }
     final input = (
       branch: branch,
       id: branchId,
@@ -314,6 +342,20 @@ class ConnectedStock {
   String stockId(Item item) => _displayVariants.contains(item.spec.id)
       ? ''
       : _read(_stocks[item.id], 'stock_id stockId stockID id');
+  String warehouseIdForItem(Item item) =>
+      _read(_stocks[item.id], 'warehouse_id warehouseId');
+
+  Map<String, String> moveTargets(Item item) {
+    final owner = warehouseIdForItem(item);
+    if (owner.isEmpty || stockId(item).isEmpty || item.qty <= 0) return {};
+    return {
+      for (final e in _shelfNames.entries)
+        if (warehouseIdForShelf(e.value) == owner &&
+            e.key != locationIdForItem(item))
+          e.key: e.value,
+    };
+  }
+
   String locationIdForItem(Item item) {
     final location = _read(_stocks[item.id], 'location_id locationId');
     return location.isEmpty ? locationId(item.shelf) : location;
@@ -422,6 +464,9 @@ class ConnectedStock {
     return name;
   }
 
+  final layoutVersions = <String, int>{};
+  final layouts = <String, _Row>{};
+
   void _loadPlaces(_Row data) {
     final empty = StockBook.empty();
     for (final row in _rows(data['warehouses'])) {
@@ -439,6 +484,10 @@ class ConnectedStock {
       } else {
         locations.addWarehouse(branch, name, address: _read(row, 'address'));
       }
+      if (row['layout_version'] is int) {
+        layoutVersions[id] = row['layout_version'];
+      }
+      if (row['layout'] is Map<String, dynamic>) layouts[id] = row['layout'];
       _warehouseNames[id] = name;
       _warehouses[_normalized(name)] = id;
     }
@@ -674,9 +723,14 @@ class ConnectedStock {
     return rows;
   }
 
-  int? _quantity(_Row row) {
+  int? _quantity(_Row row, {bool shelf = false}) {
     final n = num.tryParse(
-      _read(row, 'quantity qty available_quantity availableQuantity'),
+      _read(
+        row,
+        shelf
+            ? 'location_quantity qty quantity'
+            : 'quantity qty available_quantity availableQuantity',
+      ),
     );
     if (n == null || !n.isFinite || n != n.truncate()) return null;
     return n.toInt();
@@ -875,10 +929,12 @@ class ConnectedStock {
           merged,
           'expiration_date expirationDate expiry_date expiryDate expire_date expireDate expiry end_date',
         );
-        final date = rawDate.isEmpty
+        final date = rawDate.isEmpty || rawDate.startsWith('0001-01-01')
             ? null
             : DateTime.tryParse(rawDate.split(RegExp('[ T]')).first);
-        if (rawDate.isNotEmpty && date == null) {
+        if (rawDate.isNotEmpty &&
+            !rawDate.startsWith('0001-01-01') &&
+            date == null) {
           _warn('Some stock expiry dates could not be read.');
         }
         final minimum = _read(
@@ -910,7 +966,7 @@ class ConnectedStock {
             'batch_number batchNumber lot_number lotNumber lot_no lot',
           ),
           'shelf': shelf,
-          'price': _money(row, 'unit_cost unitCost cost price'),
+          'price': _money(row, 'unit_cost unitCost cost'),
           'expiry': date?.toIso8601String(),
           'minimum': int.tryParse(minText) ?? 0,
         });
@@ -928,7 +984,7 @@ class ConnectedStock {
       for (final part in parts) {
         final owner = _read(part, 'warehouse_id warehouseId');
         final location = _read(part, 'location_id locationId');
-        final n = _quantity(part);
+        final n = _quantity(part, shelf: true);
         if (owner.isNotEmpty && warehouse.isNotEmpty && warehouse != owner) {
           continue;
         }
@@ -949,7 +1005,7 @@ class ConnectedStock {
         continue;
       }
       for (final part in allocations) {
-        add(_quantity(part)!, part);
+        add(_quantity(part, shelf: true)!, part);
       }
       if (allocated < qty || allocations.isEmpty) add(qty - allocated, null);
     }

@@ -306,13 +306,26 @@ class CountBatches {
           ),
         );
       }
-      final location = source.locationIdForItem(lot.first);
+
       final at = lines
           .map((e) => e.time)
           .reduce((a, b) => a.isAfter(b) ? a : b);
       result.add({
         'stock_id': group.key,
-        if (lines.length == 1 && location.isNotEmpty) 'location_id': location,
+        'placements': [
+          for (final line in lines)
+            {
+              'location_id': switch (source.locationIdForItem(
+                items[line.itemId]!,
+              )) {
+                '' => null,
+                final id => id,
+              },
+              'expected': line.before,
+              'counted': line.quantity,
+              if (line.note.trim().isNotEmpty) 'note': line.note.trim(),
+            },
+        ],
         'expected': lines.fold<int>(0, (n, e) => n + e.before),
         'counted': lines.fold<int>(0, (n, e) => n + e.quantity),
         if (first.expiry != null)

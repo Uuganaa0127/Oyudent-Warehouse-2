@@ -311,7 +311,7 @@ void main() {
       expect(item['unit_cost'], 500);
       expect(item['net_unit_price'], 900);
       expect(item['gross_unit_price'], 990);
-      expect(item['expiration_date'], '2028-01-01');
+      expect(item['expiration_date'], '2028-01-01 00:00');
       final lot = item['lines'].single;
       expect(lot['warehouse_id'], 'w');
       expect(lot['batch_number'], 'B');

@@ -2165,6 +2165,26 @@ class _LocationExplorerState extends State<_LocationExplorer> {
     shelfOnly = true;
   });
 
+  Future<bool> _syncPlan(String site, WarehousePlan plan, int? version) async {
+    final source = w.remote!;
+    final id = source.warehouseId(site);
+    if (version == null) {
+      w._plans[w._planId(site)] = plan.toJson();
+      w._restorePlans();
+      return true;
+    }
+    final ids = {for (final code in plan.codes) code: source.locationId(code)};
+    if (id.isEmpty || ids.values.contains('')) return false;
+    return _saveToServer(
+      context,
+      w,
+      (api, branch) => api.saveLayout(branch, id, version, {
+        ...plan.toJson(),
+        'shelf_ids': ids,
+      }),
+    );
+  }
+
   Future<bool> _publishShelves(String site, Iterable<String> names) async {
     final list = names.toList();
     if (list.isEmpty) return true;
@@ -2214,6 +2234,8 @@ class _LocationExplorerState extends State<_LocationExplorer> {
     if (!mounted || shelf == null) return;
     if (w.connected) {
       final map = sites.layout(w.branch, w.book, shelf.warehouse);
+      final version =
+          w.remote!.layoutVersions[w.remote!.warehouseId(shelf.warehouse)];
       shelf.apply(map);
       if (!await _publishShelves(
             shelf.warehouse,
@@ -2222,6 +2244,7 @@ class _LocationExplorerState extends State<_LocationExplorer> {
           !mounted) {
         return;
       }
+      if (!await _syncPlan(shelf.warehouse, map, version) || !mounted) return;
     } else if (shelf.levels == null) {
       sites.addShelf(w.branch, w.book, shelf.warehouse, shelf.first);
     } else {
@@ -2436,6 +2459,8 @@ class _LocationExplorerState extends State<_LocationExplorer> {
         ),
       );
       final draftKey = 'layout:${w.branch.name}:$warehouse';
+      final source = w.remote;
+      final version = source?.layoutVersions[source.warehouseId(warehouse)];
       Future<void> savePlan(WarehousePlan saved) async {
         final previous = plan.codes.toSet();
         if (w.connected) {
@@ -2443,8 +2468,7 @@ class _LocationExplorerState extends State<_LocationExplorer> {
           final site = warehouse;
           final added = saved.codes.where((c) => !previous.contains(c));
           if (!await _publishShelves(site, added) || !mounted) return;
-          w._plans[w._planId(site)] = saved.toJson();
-          w._restorePlans();
+          if (!await _syncPlan(site, saved, version) || !mounted) return;
           w.saveDraft(draftKey, null);
           w.commit();
           return;

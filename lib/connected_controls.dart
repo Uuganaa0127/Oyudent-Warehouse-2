@@ -4,7 +4,8 @@ extension _BranchNotes on Workspace {
   String _planId(String site) => '$branchId:$site';
   void _restorePlans() {
     for (final site in locations.warehouses(branch)) {
-      final saved = _plans[_planId(site)];
+      final id = remote?.warehouseId(site);
+      final saved = remote?.layouts[id] ?? _plans[_planId(site)];
       if (saved is! Map<String, dynamic>) continue;
       try {
         final plan = WarehousePlan.fromJson(saved)

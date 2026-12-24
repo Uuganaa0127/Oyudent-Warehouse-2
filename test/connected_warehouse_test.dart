@@ -56,8 +56,20 @@ const _places = {
     {'id': 'l', 'warehouseId': 'w', 'code': 'C-1-2'},
   ],
   'rows': [
-    {'stock_id': 125, 'warehouse_id': 'w', 'location_id': 9, 'qty': 2},
-    {'stock_id': 125, 'warehouse_id': 'w', 'location_id': 'l', 'qty': 3},
+    {
+      'stock_id': 125,
+      'warehouse_id': 'w',
+      'location_id': 9,
+      'quantity': 5,
+      'qty': '2.000',
+    },
+    {
+      'stock_id': 125,
+      'warehouse_id': 'w',
+      'location_id': 'l',
+      'quantity': 5,
+      'qty': '3.000',
+    },
   ],
 };
 
@@ -129,6 +141,42 @@ ConnectedWarehouse _source({
 }
 
 void main() {
+  test('admin stock uses receipt cost, filters virtual stock and resolves shelf targets', () async {
+    final stock = await _source(
+      override: (path, q) => switch (path) {
+        '/order/get-available-stocks' => [
+          {
+            ..._line,
+            'unit_cost': null,
+            'price': 4000,
+            'in_invoice_id': 'invoice',
+            'expiration_date': '0001-01-01T00:00:00Z',
+          },
+          {
+            ..._line,
+            'stockId': null,
+            'id': 'virtual',
+            'quantity': '0',
+            'in_invoice_id': '00000000-0000-0000-0000-000000000000',
+          },
+        ],
+        '/in-invoice/stock-detail/list' => [
+          {
+            'branch_id': '71',
+            'id': '125',
+            'in_invoice_id': 'invoice',
+            'unit_cost': '1200.0000',
+          },
+        ],
+        _ => null,
+      },
+    ).load(Branch.centech, '71');
+    expect(stock.book.items.map((i) => i.qty), [2, 3]);
+    final first = stock.book.items.first;
+    expect(first.price, 1200);
+    expect(first.expiry, isNull);
+    expect(stock.moveTargets(first), {'l': 'C-1-2'});
+  });
   const selected = '7de55b75-1e38-4036-beb5-7f6c16efbf50';
   const multi = [
     {'id': '001', 'branch_name': 'Centech'},
