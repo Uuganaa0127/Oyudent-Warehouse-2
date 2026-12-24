@@ -38,16 +38,55 @@ class WarehousePlan {
   final positions = <String, FloorCell>{};
   final levels = <String, int>{};
   final walls = <WallEdge>{};
-  // Explicit opt-in keeps old codes, even ones like C-1-2, independent.
+  // Group a copy for the 3D scene only. Backend IDs, layout cells and
+  // inventory continue to refer to the original individual addresses.
+  final _columnsByRack = <String, List<String>>{};
+  static final _columnCode = RegExp(
+    r'^([CO]-[0-9]+)-([1-9][0-9]*)$',
+    caseSensitive: false,
+  );
+  WarehousePlan columnView() {
+    final view = copy();
+    final groups = <String, List<String>>{};
+    for (final code in codes) {
+      final match = _columnCode.firstMatch(code);
+      if (match == null) continue;
+      (groups[match[1]!.toUpperCase()] ??= []).add(code);
+    }
+    for (final group in groups.values) {
+      group.sort((a, b) {
+        final x = a.split('-').last, y = b.split('-').last;
+        return x.length == y.length
+            ? x.compareTo(y)
+            : x.length.compareTo(y.length);
+      });
+      final first = group.first;
+      if (!positions.containsKey(first)) continue;
+      for (final code in group.skip(1)) {
+        view.positions.remove(code);
+        view.numbered.remove(code);
+      }
+      view._columnsByRack[first] = group;
+    }
+    return view;
+  }
+
+  bool hasColumns(String rack) => _columnsByRack.containsKey(rack);
+
   // A numbered rack takes one floor cell, keyed by its first level.
   final numbered = <String>{};
 
-  String rackTitle(String rack) =>
-      numbered.contains(rack) ? rack.substring(0, rack.length - 2) : rack;
+  String rackTitle(String rack) => hasColumns(rack)
+      ? rack.substring(0, rack.lastIndexOf('-'))
+      : numbered.contains(rack)
+      ? rack.substring(0, rack.length - 2)
+      : rack;
 
-  List<String> levelCodes(String rack) => numbered.contains(rack)
-      ? [for (var n = 1; n <= tiers(rack); n++) '${rackTitle(rack)}-$n']
-      : [rack];
+  List<String> levelCodes(String rack) =>
+      _columnsByRack[rack] ??
+      (numbered.contains(rack)
+          ? [for (var n = 1; n <= tiers(rack); n++) '${rackTitle(rack)}-$n']
+          : [rack]);
 
   Iterable<String> get codes => positions.keys.expand(levelCodes);
 
@@ -57,7 +96,8 @@ class WarehousePlan {
     final key = code.trim().toUpperCase();
     for (final rack in positions.keys) {
       if (rack.toUpperCase() == key ||
-          numbered.contains(rack) && levelCodes(rack).contains(key)) {
+          (hasColumns(rack) || numbered.contains(rack)) &&
+              levelCodes(rack).any((v) => v.toUpperCase() == key)) {
         return rack;
       }
     }

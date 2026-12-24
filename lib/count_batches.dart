@@ -286,10 +286,18 @@ class CountBatches {
       final lines = group.value, lot = lots[group.key]!;
       final first = lines.first;
       if (lines.length != lot.length) {
+        final done = lines.map((e) => e.itemId).toSet();
+        final missing = lot
+            .where((i) => !done.contains(i.id))
+            .map(
+              (i) =>
+                  i.shelf.isEmpty ? w.t('Unassigned', 'Оноогоогүй') : i.shelf,
+            )
+            .join(', ');
         throw StateError(
           w.t(
-            '${first.ref} · Count all shelves for this lot (${lines.length}/${lot.length}).',
-            '${first.ref} · Энэ цувралын бүх тавиурыг тоолно уу (${lines.length}/${lot.length}).',
+            '${first.ref} · Count all shelves for this lot (${lines.length}/${lot.length}) · $missing',
+            '${first.ref} · Энэ цувралын бүх тавиурыг тоолно уу (${lines.length}/${lot.length}) · $missing',
           ),
         );
       }

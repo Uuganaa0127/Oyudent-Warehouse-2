@@ -207,6 +207,20 @@ ConnectedStock _buildCatalog(
   for (final key in input.groups) {
     result._loadGroup(key, response[index++] as List<_Row>);
   }
+  (result._supplements['manufacturer'] ??= []).addAll([
+    for (final p in response[0] as List<_Row>)
+      {
+        'name': _read(
+          p,
+          'supplier_name supplierName manufacturer_name manufacturerName brand',
+        ),
+        'origin': 'product',
+      },
+  ]);
+  result._supplements['unit'] = [
+    for (final v in response[1] as List<_Row>)
+      {'name': _read(v, 'unit_name unitName'), 'origin': 'product'},
+  ];
   final locations = response[3] as _Row;
   result._loadPlaces(locations);
   result._loadBook(
@@ -408,7 +422,32 @@ class ConnectedStock {
     );
   }
 
+  // Supplier IDs are not reference IDs. Derived entries are display-only.
+  final _supplements = <String, List<_Row>>{};
+  List<WarehouseApiRow> directoryRows(
+    String group,
+    List<WarehouseApiRow> records,
+  ) {
+    final result = [...records];
+    final seen = {for (final row in records) _referenceName(row).toLowerCase()};
+    for (final row in _supplements[group] ?? const <_Row>[]) {
+      final name = _referenceName(row);
+      if (name.isEmpty || !seen.add(name.toLowerCase())) continue;
+      result.add({
+        'name': name,
+        'origin': row['origin'],
+        'created_at': row['created_at'],
+      });
+    }
+    return result;
+  }
+
   void _loadGroup(String group, List<_Row> rows) {
+    if (group == 'manufacturer') {
+      _supplements[group] = [
+        for (final row in rows) {...row, 'origin': 'supplier'},
+      ];
+    }
     if (group == 'manufacturerRecords') {
       _referenceRows['manufacturer'] = rows;
       for (final row in rows) {

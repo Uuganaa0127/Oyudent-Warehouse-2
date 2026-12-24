@@ -401,7 +401,7 @@ Future<_ShelfDraft?> _newShelf(
                     initialValue: levels,
                     isExpanded: true,
                     decoration: InputDecoration(
-                      labelText: t('Number of levels', 'Давхрын тоо'),
+                      labelText: t('Number of columns', 'Баганын тоо'),
                     ),
                     items: [
                       for (var n = 1; n <= 8; n++)
@@ -415,8 +415,8 @@ Future<_ShelfDraft?> _newShelf(
                   gap(14),
                   Text(
                     t(
-                      '$prefix = $company  ·  Shelf $rack  ·  Level 1 starts at the bottom',
-                      '$prefix = $company  ·  $rack-р тавиур  ·  Доороос 1-р давхар эхэлнэ',
+                      '$prefix = $company  ·  Shelf $rack  ·  Columns start at 1 from the left',
+                      '$prefix = $company  ·  $rack-р тавиур  ·  Зүүнээс 1-р багана эхэлнэ',
                     ),
                     style: txt(13, FontWeight.w400, muted),
                   ),
@@ -670,7 +670,7 @@ class _RackPainter extends CustomPainter {
   final WarehousePlan plan;
   final String? selected, hover;
   final double yaw, zoom, animation;
-  final _hits = <(Rect, String)>[];
+  final _hits = <(Path, String)>[];
   String? hit(Offset point) {
     for (final entry in _hits.reversed) {
       if (entry.$1.contains(point)) return entry.$2;
@@ -686,7 +686,7 @@ class _RackPainter extends CustomPainter {
     final cols = plan.columns, rows = plan.rows;
     final highest = codes.fold<int>(
       3,
-      (n, code) => math.max(n, plan.tiers(code)),
+      (n, code) => math.max(n, plan.hasColumns(code) ? 3 : plan.tiers(code)),
     );
     final sx = plan.bayWidth / 2, sy = plan.bayDepth / 2;
     final width = cols * sx + 18, depth = rows * sy + 10;
@@ -850,13 +850,14 @@ class _RackPainter extends CustomPainter {
           : 0.0;
       final h = (selected == null ? .38 + .62 * animation : 1.0);
       final addresses = plan.levelCodes(code);
-      final numbered = plan.numbered.contains(code);
+      final horizontal = plan.hasColumns(code);
+      final numbered = !horizontal && plan.numbered.contains(code);
       if (lit) {
         flat(a - 54, b - 33, 0, 108, 66, 0xff554bdb);
         flat(a - 51, b - 30, 0, 102, 60, 0xffbdc2ff);
       }
       flat(a - 45, b - 15, 0, 92, 40, 0x4527348c);
-      final levels = plan.tiers(code);
+      final levels = horizontal ? 3 : plan.tiers(code);
       final rackHeight = 3 + levels * 19;
       for (final dy in [-15.0, 12.0]) {
         for (final dx in [-43.0, 40.0]) {
@@ -874,6 +875,55 @@ class _RackPainter extends CustomPainter {
         }
       }
       for (int level = 0; level < levels; level++) {
+        if (horizontal) {
+          final span = 88 / addresses.length;
+          final shelfZ = z + (2 + level * 19) * h;
+          for (var j = 0; j < addresses.length; j++) {
+            final i = s > 0 ? j : addresses.length - 1 - j;
+            final address = addresses[i];
+            final chosen = focus != null && Locations.same(focus, address);
+            final left = a - 44 + i * span;
+            cube(
+              left,
+              b - 16,
+              shelfZ,
+              span,
+              32,
+              3 * h,
+              chosen ? 0xffffe296 : 0xffacbffc,
+              chosen ? 0xffffa228 : 0xff596cd5,
+              chosen ? 0xffca7408 : 0xff39488a,
+            );
+            if ((quantity[Locations._key(address)] ?? 0) > level) {
+              cube(
+                left + span * .15,
+                b - 11,
+                shelfZ + 3 * h,
+                span * .70,
+                22,
+                11 * h,
+                chosen ? 0xffffefa8 : 0xffa2e2da,
+                chosen ? 0xffffad32 : 0xff46a89f,
+                chosen ? 0xffd46b13 : 0xff387d89,
+              );
+            }
+            if (i > 0) {
+              final bar = math.min(2.0, span * .10);
+              cube(
+                left - bar / 2,
+                b - 15,
+                shelfZ,
+                bar,
+                30,
+                19 * h,
+                0xffabbcff,
+                0xff344688,
+                0xff263864,
+              );
+            }
+          }
+          continue;
+        }
         final address = numbered ? addresses[level] : code;
         final stock = quantity[Locations._key(address)] ?? 0;
         final highlight =
@@ -990,19 +1040,47 @@ class _RackPainter extends CustomPainter {
                 (88 * rw * s.abs() + 32 * rd * c.abs()) * .66) *
             scale,
       );
-      final slice = bounds.height / addresses.length;
-      for (int i = 0; i < addresses.length; i++) {
-        _hits.add((
-          Rect.fromLTWH(
-            bounds.left,
-            bounds.bottom - slice * (i + 1),
-            bounds.width,
-            slice,
-          ),
-          addresses[i],
-        ));
+      if (horizontal) {
+        final front = b + (c > 0 ? 15 : -15);
+        for (var i = 0; i < addresses.length; i++) {
+          final left = a - 44 + 88 * i / addresses.length;
+          final right = a - 44 + 88 * (i + 1) / addresses.length;
+          final face = Path()
+            ..addPolygon([
+              p(left, front, z),
+              p(right, front, z),
+              p(right, front, z + rackHeight * h),
+              p(left, front, z + rackHeight * h),
+            ], true);
+          if (focus != null && Locations.same(focus, addresses[i])) {
+            canvas.drawPath(face, Paint()..color = const Color(0x45ffb020));
+            canvas.drawPath(
+              face,
+              Paint()
+                ..color = const Color(0xffffa228)
+                ..style = PaintingStyle.stroke
+                ..strokeWidth = 2,
+            );
+          }
+          _hits.add((face, addresses[i]));
+        }
+      } else {
+        final slice = bounds.height / addresses.length;
+        for (int i = 0; i < addresses.length; i++) {
+          _hits.add((
+            Path()..addRect(
+              Rect.fromLTWH(
+                bounds.left,
+                bounds.bottom - slice * (i + 1),
+                bounds.width,
+                slice,
+              ),
+            ),
+            addresses[i],
+          ));
+        }
       }
-      _hits.add((tag.inflate(2), active ? selected! : code));
+      _hits.add((Path()..addRect(tag.inflate(2)), active ? selected! : code));
     }
   }
 
@@ -1596,7 +1674,7 @@ class _PlanEditorState extends State<_PlanEditor> {
                             ),
                             Expanded(
                               child: _RackScene(
-                                plan: plan,
+                                plan: plan.columnView(),
                                 quantity: widget.quantity,
                                 selected: code,
                                 onSelect: (address) =>
@@ -1648,7 +1726,9 @@ class _PlanEditorState extends State<_PlanEditor> {
                           ),
                           stepper(
                             'layers',
-                            t('Levels', 'Давхар'),
+                            plan.numbered.contains(code)
+                                ? t('Columns', 'Багана')
+                                : t('Levels', 'Давхар'),
                             plan.tiers(code),
                             8,
                             (n) => changeLevels(code, n),
@@ -2209,7 +2289,7 @@ class _LocationExplorerState extends State<_LocationExplorer> {
             content: Text(
               t(
                 'Only some shelf levels were saved. Review the refreshed map.',
-                'Зарим давхар хадгалагдлаа. Зураглалаа шалгана уу.',
+                'Зарим багана хадгалагдлаа. Зураглалаа шалгана уу.',
               ),
             ),
           ),
@@ -2577,7 +2657,9 @@ class _LocationExplorerState extends State<_LocationExplorer> {
           onChanged: (v) => chooseShelf(v!),
         ),
       );
+      final scene = plan.columnView();
       final selectedRack = plan.rackFor(selected);
+      final columnRack = scene.rackFor(selected);
       final shelfActions = Row(
         children: [
           Expanded(child: shelfFilter),
@@ -2605,7 +2687,7 @@ class _LocationExplorerState extends State<_LocationExplorer> {
             ),
         ],
       );
-      final count = plan.positions.length;
+      final count = scene.positions.length;
       final height = compact ? (box.maxWidth * .76).clamp(350.0, 480.0) : 490.0;
       final mapWidth = compact ? box.maxWidth : (box.maxWidth - 14) * .61;
       final splitActions = all.isNotEmpty && mapWidth < 665;
@@ -2682,7 +2764,7 @@ class _LocationExplorerState extends State<_LocationExplorer> {
                       )
                     : _RackScene(
                         key: ValueKey(warehouse),
-                        plan: plan,
+                        plan: scene,
                         quantity: quantity,
                         selected: selected,
                         onSelect: chooseShelf,
@@ -2725,14 +2807,14 @@ class _LocationExplorerState extends State<_LocationExplorer> {
                   ],
                 ),
               ),
-              if (selectedRack != null && plan.numbered.contains(selectedRack))
+              if (columnRack != null && scene.levelCodes(columnRack).length > 1)
                 SizedBox(
                   height: 48,
                   child: ListView(
                     scrollDirection: Axis.horizontal,
                     padding: const EdgeInsets.symmetric(horizontal: 12),
                     children: [
-                      for (final code in plan.levelCodes(selectedRack))
+                      for (final code in scene.levelCodes(columnRack))
                         Padding(
                           padding: const EdgeInsets.only(right: 6),
                           child: ChoiceChip(

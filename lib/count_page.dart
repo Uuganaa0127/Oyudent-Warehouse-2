@@ -97,6 +97,26 @@ class _StockCountState extends State<StockCountPage> {
 
   String get requestKey => 'productrequest:${w.branch.name}';
 
+  Future<void> registerMissing() async {
+    final saved = await showDialog<List<Variant>>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _CatalogDialog(
+        w,
+        initialName: search.text.trim(),
+        initialManufacturer: brand,
+        draftSource: 'count',
+      ),
+    );
+    if (!mounted || saved == null || saved.isEmpty) return;
+    notify(
+      t(
+        'Product registered. Receive the lot before counting it.',
+        'Бараа бүртгэгдлээ. Тоолохын өмнө цувралыг орлогод авна уу.',
+      ),
+    );
+  }
+
   Future<void> request() async {
     final branch = w.branch;
     final key = requestKey;
@@ -386,25 +406,42 @@ class _StockCountState extends State<StockCountPage> {
 
   Future<void> submitOnline() async {
     final batch = w.counts, branch = w.branch, session = w.session;
+    if (w.sending) return;
     final snapshot = batch.draft(branch);
+    String? report;
+    setState(() => countError = null);
     try {
       final rows = batch.serverRows(w);
-      final ok = await _saveToServer(context, w, (api, scope) async {
-        await api.submitCount(scope, rows);
-        if (w.session != session || w.counts != batch) return;
-        for (final entry in snapshot) {
-          if (batch.draft(branch).contains(entry)) {
-            batch.remove(branch, entry.id);
+      final ok = await _saveToServer(
+        context,
+        w,
+        (api, scope) async {
+          final response = await api.submitCount(scope, rows);
+          report = response['data']['id'].toString();
+          if (w.session != session || w.counts != batch) return;
+          for (final entry in snapshot) {
+            if (batch.draft(branch).contains(entry)) {
+              batch.remove(branch, entry.id);
+            }
           }
-        }
-        w.commit();
-      }, refresh: false);
+          w.commit();
+        },
+        refresh: false,
+        onFailure: (message) {
+          if (mounted) setState(() => countError = message);
+        },
+      );
       if (!mounted || !ok) return;
       setState(() {
         expanded = false;
         countError = null;
       });
-      notify(t('Count sent for approval.', 'Тооллогыг батлуулахаар илгээлээ.'));
+      notify(
+        t(
+          'Count #$report sent for approval.',
+          '#$report тооллогыг батлуулахаар илгээлээ.',
+        ),
+      );
     } on StateError catch (e) {
       if (mounted) setState(() => countError = e.message);
     }
@@ -521,6 +558,14 @@ class _StockCountState extends State<StockCountPage> {
                   ),
             style: txt(13, FontWeight.w400, muted),
           ),
+          if (unfinished.isNotEmpty)
+            Text(
+              t(
+                'Finish or discard the open entries before sending.',
+                'Дуусаагүй мөрүүдийг хадгалах эсвэл устгасны дараа илгээнэ үү.',
+              ),
+              style: txt(13, FontWeight.w600, red),
+            ),
           for (final d in unfinished)
             Row(
               children: [
@@ -739,6 +784,15 @@ class _StockCountState extends State<StockCountPage> {
                   size: 27,
                   weight: FontWeight.w800,
                 ),
+                if (w.connected)
+                  FilledButton.icon(
+                    key: const ValueKey('count-register-product'),
+                    onPressed: w.remote == null || w.sending || w.onlineBusy
+                        ? null
+                        : registerMissing,
+                    icon: const Icon(Icons.add_rounded, size: 18),
+                    label: Text(t('Register product', 'Бараа бүртгэх')),
+                  ),
                 FilledButton.icon(
                   key: const ValueKey('product-request'),
                   onPressed: request,
@@ -753,10 +807,15 @@ class _StockCountState extends State<StockCountPage> {
             ),
             gap(8),
             Text(
-              t(
-                'Count each lot on its shelf. If a product is missing, send a photo for registration.',
-                'Цуврал бүрийг тавиураар нь тоолно. Бүртгэлгүй барааны зургийг хүсэлтээр илгээнэ үү.',
-              ),
+              w.connected
+                  ? t(
+                      'Register missing products here. Receive each lot before counting it. Photo requests are saved on this device.',
+                      'Бүртгэлгүй барааг энд нэмээд цувралыг орлогод авсны дараа тоолно. Зургийн хүсэлт энэ төхөөрөмжид хадгалагдана.',
+                    )
+                  : t(
+                      'Count each lot on its shelf. If a product is missing, send a photo for registration.',
+                      'Цуврал бүрийг тавиураар нь тоолно. Бүртгэлгүй барааны зургийг хүсэлтээр илгээнэ үү.',
+                    ),
               style: txt(13, FontWeight.w400, muted),
             ),
             gap(14),

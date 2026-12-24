@@ -175,6 +175,7 @@ class _InvoicesState extends State<_InvoicesPage> {
     final source = transfer
         ? book.transfers(w.branch)
         : book.incoming(w.branch);
+    final incomplete = book.listPartial || source.any((doc) => doc.partial);
     final rows = source
         .where(
           (doc) =>
@@ -268,13 +269,13 @@ class _InvoicesState extends State<_InvoicesPage> {
               Text(w.invoiceError, style: txt(13, FontWeight.w500, red)),
             if (book.hasRemote) ...[
               label(
-                book.partial
+                incomplete
                     ? t(
                         'Live view · Some records could not be loaded',
                         'Онлайн · Зарим мэдээлэл дутуу',
                       )
                     : t('Synced invoices', 'Онлайн падаан'),
-                color: book.partial ? amber : teal,
+                color: incomplete ? amber : teal,
                 lines: 2,
               ),
               gap(10),
@@ -363,16 +364,26 @@ class _InvoiceDisplay {
   final Workspace w;
   String t(String en, String mn) => w.t(en, mn);
   String branch(Branch b) => b == Branch.oyudent ? 'Oyudent' : 'Centech';
-  String party(WarehouseInvoice i) => i.transfer
-      ? t(
-          '${branch(i.from!)} to ${branch(i.to)}',
-          '${branch(i.from!)}-с ${branch(i.to)} руу',
-        )
-      : i.supplier == 'Opening stock'
-      ? t('Opening stock', 'Эхний үлдэгдэл')
-      : i.supplier.isEmpty
-      ? '—'
-      : i.supplier;
+  String party(WarehouseInvoice i) {
+    final brands = i.lines
+        .map((line) => line.brand.trim())
+        .where((b) => b.isNotEmpty)
+        .toSet();
+    if (!i.transfer && brands.isNotEmpty && i.supplier != 'Opening stock') {
+      return brands.join(', ');
+    }
+    return i.transfer
+        ? t(
+            '${branch(i.from!)} to ${branch(i.to)}',
+            '${branch(i.from!)}-с ${branch(i.to)} руу',
+          )
+        : i.supplier == 'Opening stock'
+        ? t('Opening stock', 'Эхний үлдэгдэл')
+        : i.supplier.isEmpty
+        ? '—'
+        : i.supplier;
+  }
+
   String status(WarehouseInvoice i) => switch (i.status) {
     'Received' => t('Received', 'Хүлээн авсан'),
     'Transferred' => t('Transferred', 'Шилжүүлсэн'),

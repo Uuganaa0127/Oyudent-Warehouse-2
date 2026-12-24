@@ -62,14 +62,17 @@ class _InvoiceApi {
   Future<List<_Row>> _list(
     String path, {
     String? branch,
+    Map<String, String> filters = const {},
     bool ordered = false,
   }) async {
     final query = {
+      ...filters,
       'branch_id': ?branch,
       if (ordered) 'sort': '-created_at,-id',
     };
     final result = <_Row>[];
     String? previous;
+    var zeroBased = false;
     var unpaged = path != '/branch/ref';
     for (int page = 1; page <= 200;) {
       final response = await _get(path, {
@@ -77,7 +80,7 @@ class _InvoiceApi {
         if (unpaged)
           'no_paginate': '1'
         else if (path != '/branch/ref' || page > 1)
-          'page': '$page',
+          'page': '${zeroBased ? page - 1 : page}',
       });
       final data = _map(response['data']);
       final source = <_Row>[response, data];
@@ -133,12 +136,18 @@ class _InvoiceApi {
               ],
               for (final section in meta)
                 if (section.containsKey('per_page') ||
-                    section.containsKey('page_size'))
+                    section.containsKey('page_size') ||
+                    section.containsKey('size'))
                   section,
             ], 'total'),
           );
+      // Go keeps total_pages for the default size even for unpaged results.
+      if (unpaged &&
+          meta.any((m) => m.containsKey('size') && '${m['page']}' == '0')) {
+        zeroBased = true;
+      }
       final more =
-          (last != null && page < last) ||
+          (last != null && page < last && !(unpaged && total == rows.length)) ||
           (total != null && result.length + rows.length < total) ||
           meta.any(
             (m) =>
@@ -168,10 +177,16 @@ class _InvoiceApi {
   Future<List<_Row>> _optional(
     String path, {
     String? branch,
+    Map<String, String> filters = const {},
     bool ordered = false,
   }) async {
     try {
-      return await _list(path, branch: branch, ordered: ordered);
+      return await _list(
+        path,
+        filters: filters,
+        branch: branch,
+        ordered: ordered,
+      );
     } on InvoiceSignInExpired {
       rethrow;
     } on Exception {
@@ -271,7 +286,10 @@ class _InvoiceApi {
     return _scope(row, outgoing: outgoing) == branch;
   }
 
-  Future<List<WarehouseInvoice>> load({Map<Branch, String>? branchIds}) async {
+  Future<List<WarehouseInvoice>> load({
+    Map<Branch, String>? branchIds,
+    Map<Branch, StockBook> catalogs = const {},
+  }) async {
     final selected = branchIds == null
         ? null
         : Map<Branch, String>.of(branchIds);
@@ -376,6 +394,7 @@ class _InvoiceApi {
             branch,
             sender == branch ? null : sender,
             false,
+            catalog: catalogs[branch],
             branchId: id,
           );
           receipts[(branch, key)] = receipt;
@@ -390,15 +409,64 @@ class _InvoiceApi {
     }
 
     if (_branches.length == 2) {
-      final report = await _optional('/order/internal-transfer/list');
+      String name(Branch branch) =>
+          _choices.singleWhere((b) => _branches[b.id] == branch).name;
+      final report = await _optional(
+        '/order/internal-transfer/list',
+        filters: {
+          'entity_a_name': name(Branch.centech),
+          'entity_b_name': name(Branch.oyudent),
+        },
+      );
+      final recovered = <(Branch, String)>{};
       for (final r in report) {
         final from = _scope(r, outgoing: true);
-        final to = _scope(r, outgoing: true, other: true);
+        final to =
+            _scope(r, outgoing: true, other: true) ??
+            (_read([r], _target).isEmpty
+                ? _site(_read([r], 'company_name companyName'), strict: true)
+                : null);
         final direct = _read([
           r,
         ], 'order_id orderId out_invoice_id outInvoiceId');
         final id = direct.isEmpty ? _text(_map(r['order'])['id']) : direct;
-        if (from == null || to == null || from == to || id.isEmpty) continue;
+        if (from == null || id.isEmpty || id == '.' || id == '..') continue;
+        // Older reports could fail mid-row on nonnumeric variant weights.
+        // Resolve only via the original order, never by guessing the other branch.
+        if (to == null &&
+            r.containsKey('direction_label') &&
+            _read([r], _target).isEmpty &&
+            recovered.add((from, id))) {
+          try {
+            final owner = _branches.entries
+                .singleWhere((e) => e.value == from)
+                .key;
+            final reply = await _get(
+              '/order/detail/${Uri.encodeComponent(id)}',
+              {'branch_id': owner},
+            );
+            final detail = _map(reply['data']);
+            if (_text(detail['id']) == id &&
+                _scope(detail, outgoing: true) == from &&
+                _inactive(detail)) {
+              blocked.add((from, id));
+              continue;
+            }
+            if (_text(detail['id']) == id &&
+                _scope(detail, outgoing: true) == from &&
+                !_inactive(detail) &&
+                _site(_text(detail['company_name']), strict: true) != null) {
+              orders[(from, id)] = detail;
+            } else {
+              partial = true;
+            }
+          } on InvoiceSignInExpired {
+            rethrow;
+          } on Exception {
+            partial = true;
+          }
+        }
+        if (to == null || from == to) continue;
         final key = (from, id);
         if (_inactive(r)) {
           blocked.add(key);
@@ -472,9 +540,9 @@ class _InvoiceApi {
           final detail = _map(reply['data']);
           final detailId = _read([detail], 'id order_id orderId');
           final merged = {...doc, ...detail};
+          if (_inactive(merged)) continue;
           if (detailId.isNotEmpty && detailId != id ||
               _scope(merged, outgoing: true) != from ||
-              _inactive(merged) ||
               _read([merged], _target).isNotEmpty &&
                   _scope(merged, outgoing: true, other: true) != target) {
             partial = true;
@@ -497,6 +565,7 @@ class _InvoiceApi {
         target,
         from,
         true,
+        catalog: catalogs[from],
         fallback: [for (final receipt in matches) ...receipt.lines],
       );
       transfers.add(invoice);
@@ -920,13 +989,15 @@ InvoiceLine? _parseLine(
       ? _money(
           _read(
             records,
-            'gross_line_after gross_line_total grossLineAfter grossLineTotal',
+            'gross_line_after gross_line_total grossLineAfter grossLineTotal price',
           ),
         )
       : null;
   num? money(String keys) => inMnt ? _amount(_read(records, keys)) : null;
   final cost = money(
-    outgoing ? 'gross_unit_price grossUnitPrice' : 'unit_cost unitCost',
+    outgoing
+        ? 'gross_unit_price grossUnitPrice unit_price unitPrice'
+        : 'unit_cost unitCost',
   );
   final netPrice = money('net_unit_price netUnitPrice');
   final grossPrice = money('gross_unit_price grossUnitPrice');
@@ -997,7 +1068,7 @@ InvoiceLine? _parseLine(
     productId: productId,
     variantId: variantId,
     warehouseId: warehouseId,
-    originalQuantity: original,
+    originalQuantity: outgoing ? q : original,
     unitCost: cost,
     netUnitPrice: netPrice,
     grossUnitPrice: grossPrice,

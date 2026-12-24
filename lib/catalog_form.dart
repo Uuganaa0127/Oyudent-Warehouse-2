@@ -161,6 +161,7 @@ class _CatalogDialogState extends State<_CatalogDialog> {
       _ when seed != null =>
         'invoice:${jsonEncode([widget.draftSource, widget.product?.id, widget.initialName, widget.initialManufacturer, seed.ref, seed.label])}',
       _CatalogDialog(product: final p?) => 'add:${p.id}',
+      _CatalogDialog(draftSource: 'count') => 'count-new',
       _ => 'new',
     };
     // Pre-filled invoice and AI drafts already include the brand in their

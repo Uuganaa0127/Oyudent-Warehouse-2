@@ -94,6 +94,16 @@ class _DirectoryValue {
     return '';
   }
 
+  static final uuid = RegExp(
+    r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
+    caseSensitive: false,
+  );
+  String get shortDate {
+    final d = DateTime.tryParse(created);
+    if (d == null || d.year <= 1) return '';
+    return created.split(RegExp(r'[T ]')).first;
+  }
+
   String get id => read('id');
   String get code => read('code');
   String get name =>
@@ -151,7 +161,8 @@ class _ReferencesState extends State<_ReferencesPage> {
     'country': t('Country', 'Улс'),
     'parent': t('Parent category', 'Том ангилал'),
     'category': t('Category', 'Ангилал'),
-    if (w.connected) 'manufacturer': t('Brand / manufacturer', 'Үйлдвэрлэгч'),
+    if (w.connected)
+      'manufacturer': t('Brand / manufacturer', 'Брэнд / үйлдвэрлэгч'),
     'color': t('Color / shade', 'Өнгө'),
     'size': t('Size', 'Хэмжээ'),
     if (!w.connected) 'weight': t('Weight / volume', 'Жин / эзлэхүүн'),
@@ -196,7 +207,10 @@ class _ReferencesState extends State<_ReferencesPage> {
         serverGroups[field]!,
       );
       if (!active()) return;
-      rows = records.map(_DirectoryValue.new).toList();
+      rows = current
+          .directoryRows(field, records)
+          .map(_DirectoryValue.new)
+          .toList();
     } on InvoiceSignInExpired {
       if (active()) w.signOut();
     } catch (e) {
@@ -460,7 +474,9 @@ class _ReferencesState extends State<_ReferencesPage> {
   }) {
     final editable = !w.connected || row != null && row.id.isNotEmpty;
     final subtitle = details
-        .where((d) => d.isNotEmpty && d != name)
+        .where(
+          (d) => d.isNotEmpty && d != name && !_DirectoryValue.uuid.hasMatch(d),
+        )
         .toSet()
         .join(' · ');
     return Row(
@@ -620,7 +636,9 @@ class _ReferencesState extends State<_ReferencesPage> {
                 gap(8),
                 if (size == 0)
                   Text(t('No matching values.', 'Тохирох утга олдсонгүй.')),
-                for (final row in records.take(count)) ...[
+                for (final row in records.take(
+                  field == "manufacturer" ? size : count,
+                )) ...[
                   const Divider(height: 1, color: line),
                   item(
                     row.name.isNotEmpty
@@ -630,7 +648,11 @@ class _ReferencesState extends State<_ReferencesPage> {
                       row.parentName,
                       if (row.parentName != row.parent) row.parent,
                       row.code,
-                      row.created,
+                      if (row.row['origin'] == 'supplier')
+                        t('Supplier', 'Нийлүүлэгч'),
+                      if (row.row['origin'] == 'product')
+                        t('From catalog', 'Барааны бүртгэлээс'),
+                      row.shortDate,
                     ],
                     row: row,
                   ),
@@ -650,7 +672,7 @@ class _ReferencesState extends State<_ReferencesPage> {
                     canRemove: field != 'category' || local.length > 1,
                   ),
                 ],
-                if (size > count)
+                if (size > count && !(w.connected && field == "manufacturer"))
                   TextButton(
                     onPressed: () => setState(() => count += 25),
                     child: Text(t('Show more', 'Цааш үзэх')),

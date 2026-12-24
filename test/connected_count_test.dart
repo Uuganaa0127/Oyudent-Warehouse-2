@@ -173,6 +173,35 @@ Future<void> _tap(WidgetTester tester, String id) async {
 }
 
 void main() {
+  testWidgets('a partial lot shows the missing address without posting', (
+    tester,
+  ) async {
+    final f = _Fixture();
+    await f.start();
+    f.stage(f.w.items.first);
+    await f.show(tester);
+    await _tap(tester, 'submit-count');
+    expect(
+      find.textContaining('1/2) · ${f.w.items.last.shelf}'),
+      findsOneWidget,
+    );
+    expect(f.posts, isEmpty);
+  });
+
+  testWidgets(
+    'registering missing products uses the catalog form and keeps the count draft',
+    (tester) async {
+      final f = _Fixture();
+      await f.start();
+      f.w.items.forEach(f.stage);
+      await f.show(tester);
+      await _tap(tester, 'count-register-product');
+      expect(_key('save-product'), findsOneWidget);
+      expect(f.w.counts.draft(f.w.branch), hasLength(2));
+      expect(f.posts, isEmpty);
+    },
+  );
+
   test('ambiguous and blank references resolve uniquely without changing server variant IDs', () async {
     final f = _Fixture();
     await f.start();

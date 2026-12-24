@@ -82,3 +82,11 @@ The signed-in Overview, Inventory, All products, Receipts, Transfers, Warehouses
 
 Run `flutter test --no-pub test/warehouse_api_test.dart` and `dart analyze lib/warehouse_api.dart lib/warehouse_api_paging.dart test/warehouse_api_test.dart`. Tests cover route and payload contracts, multipart forms, Unicode, branch isolation, linked receipt ownership, page retries, malformed responses, expired sessions, server-only guards and uncertain writes. The client never follows pagination URLs supplied in a response. It requests additional pages from the original route and rejects incomplete results if a clean restart fails.
 
+
+## Directory and count behavior
+
+The manufacturer directory keeps editable PRODUCT_MANUFACTURER rows. It adds distinct supplier and catalog names from the current branch snapshot, each labelled with its source and read-only. Supplier IDs never go to the reference edit or delete endpoints. The unit directory includes units found on variants. Refresh the branch to reload the supplier and product snapshots. The opt-in tools/brand_read_test.dart compares the displayed sets with live read endpoints using W2_USER and W2_PASSWORD.
+
+The 3D map groups C-1-1, C-1-2 and C-1-3 as horizontal columns of C-1. The same rule applies to O-prefixed addresses. The grouping is per warehouse and uses a copy of the floor plan. Selecting a column still selects its individual shelf address. Existing layout coordinates and stored balances stay unchanged.
+
+Stock count opens the existing product form for missing products and keeps a separate form draft. Registering a product creates no balance. Receive a lot before counting it. The count submission checks that all positions of a split lot are present and lists missing addresses before sending. A successful submission displays the returned report number. A failed submission keeps the draft.

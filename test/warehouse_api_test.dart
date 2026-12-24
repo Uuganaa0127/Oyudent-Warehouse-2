@@ -64,21 +64,35 @@ WarehouseApi _api(
 }
 
 void main() {
-  test('warehouse layout sends its original version and rejects stale saves', () async {
-    var calls=0;
-    final api=_api((req,path){
-      expect(req.method,'PUT');
-      expect(path,'/warehouse/w/layout');
-      expect(req.url.queryParameters['branch_id'],_branch);
-      expect(_body(req)['version'],2);
-      expect(_body(req)['layout']['shelf_ids'],{'A':'s'});
-      return ++calls==1?_ok({'version':3}):http.Response('',409);
-    });
-    Future<void> save()=>api.saveLayout(_branch,'w',2,{'shelf_ids':{'A':'s'}});
-    await save();
-    await expectLater(save(),throwsA(isA<WarehouseApiException>().having((e)=>e.statusCode,'status',409)));
-    expect(calls,2);
-  });
+  test(
+    'warehouse layout sends its original version and rejects stale saves',
+    () async {
+      var calls = 0;
+      final api = _api((req, path) {
+        expect(req.method, 'PUT');
+        expect(path, '/warehouse/w/layout');
+        expect(req.url.queryParameters['branch_id'], _branch);
+        expect(_body(req)['version'], 2);
+        expect(_body(req)['layout']['shelf_ids'], {'A': 's'});
+        return ++calls == 1 ? _ok({'version': 3}) : http.Response('', 409);
+      });
+      Future<void> save() => api.saveLayout(_branch, 'w', 2, {
+        'shelf_ids': {'A': 's'},
+      });
+      await save();
+      await expectLater(
+        save(),
+        throwsA(
+          isA<WarehouseApiException>().having(
+            (e) => e.statusCode,
+            'status',
+            409,
+          ),
+        ),
+      );
+      expect(calls, 2);
+    },
+  );
 
   test('complete Go receipt list retains its branch filter', () async {
     final api = _api((req, path) {
@@ -89,22 +103,44 @@ void main() {
           {'id': 'a', 'branch_id': _branch},
           {'id': 'b', 'branch_id': _branch},
         ],
-        'page': 0, 'size': 1, 'total': 2, 'total_pages': 2,
+        'page': 0,
+        'size': 1,
+        'total': 2,
+        'total_pages': 2,
       });
     });
     expect(await api.receipts(_branch), hasLength(2));
   });
 
-  test('shared catalog retries null branch response and filters foreign rows', () async {
-    final calls = <String?>[];
-    final api = _api((req, path) {
-      calls.add(req.url.queryParameters['branch_id']);
-      if (calls.length == 1) return _json({'items':null,'total':0,'page':0,'total_pages':0});
-      return _json({'items':[{'id':'shared'},{'id':'wrong','branch_id':'B'}], 'page':0,'size':1,'total':2,'total_pages':2});
-    });
-    expect((await api.products(_branch)).single['id'],'shared');
-    expect(calls,[_branch,null]);
-  });
+  test(
+    'shared catalog retries null branch response and filters foreign rows',
+    () async {
+      final calls = <String?>[];
+      final api = _api((req, path) {
+        calls.add(req.url.queryParameters['branch_id']);
+        if (calls.length == 1) {
+          return _json({
+            'items': null,
+            'total': 0,
+            'page': 0,
+            'total_pages': 0,
+          });
+        }
+        return _json({
+          'items': [
+            {'id': 'shared'},
+            {'id': 'wrong', 'branch_id': 'B'},
+          ],
+          'page': 0,
+          'size': 1,
+          'total': 2,
+          'total_pages': 2,
+        });
+      });
+      expect((await api.products(_branch)).single['id'], 'shared');
+      expect(calls, [_branch, null]);
+    },
+  );
   test(
     'localized site names use only a unique branch directory match',
     () async {
@@ -187,7 +223,13 @@ void main() {
       'shared',
     ]);
     expect((await api.companies()).single['id'], 'global');
-    expect((await api.internalTransfers()).single['id'], 'global');
+    expect(
+      (await api.internalTransfers(
+        centech: 'Centech',
+        oyudent: 'Oyudent',
+      )).single['id'],
+      'global',
+    );
   });
 
   test(
@@ -695,7 +737,11 @@ void main() {
           ..._receipt,
           'branchId': _branch,
           'list': [
-            {..._item, 'branch_id': _branch, 'expiration_date': '2027-09-15 00:00'},
+            {
+              ..._item,
+              'branch_id': _branch,
+              'expiration_date': '2027-09-15 00:00',
+            },
           ],
         });
         return _ok({'in_invoice_id': 'invoice'});

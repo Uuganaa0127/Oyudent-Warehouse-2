@@ -181,6 +181,20 @@ class WarehouseApi {
     }
     final code = response.statusCode;
     if (auth && code == 401) throw InvoiceSignInExpired();
+    if (code == 403 && request.url.path.endsWith('/warehouse/counts')) {
+      throw const WarehouseApiException(
+        'Check your branch access and stock count permission.',
+        'Салбарын харьяалал болон тооллого илгээх эрхээ шалгана уу.',
+        statusCode: 403,
+      );
+    }
+    if (code == 422 && request.url.path.endsWith('/warehouse/counts')) {
+      throw const WarehouseApiException(
+        'Check all shelf quantities against the lot total.',
+        'Тавиур бүрийн тоо болон лотын нийлбэрийг шалгана уу.',
+        statusCode: 422,
+      );
+    }
     if (code == 403) {
       throw const WarehouseApiException(
         'You do not have permission for this action.',
@@ -842,8 +856,17 @@ class WarehouseApi {
         },
         ownership: _Ownership.document,
       );
-  Future<List<WarehouseApiRow>> internalTransfers() =>
-      _list('/order/internal-transfer/list', query: _all);
+  Future<List<WarehouseApiRow>> internalTransfers({
+    required String centech,
+    required String oyudent,
+  }) => _list(
+    '/order/internal-transfer/list',
+    query: {
+      ..._all,
+      'entity_a_name': _required(centech),
+      'entity_b_name': _required(oyudent),
+    },
+  );
 
   Future<WarehouseApiRow> orderDetails(String branch, String id) async {
     final data = await _detail(

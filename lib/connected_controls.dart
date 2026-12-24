@@ -144,6 +144,7 @@ Future<bool> _saveToServer(
   Workspace w,
   Future<void> Function(WarehouseApi api, String branch) send, {
   bool refresh = true,
+  ValueChanged<String>? onFailure,
 }) async {
   final owner = w.session, branch = w.branch;
   try {
@@ -155,8 +156,10 @@ Future<bool> _saveToServer(
     if (w.session == owner) w.signOut();
   } catch (e) {
     if (context.mounted && w.session == owner) {
+      final message = _submissionError(w, e);
+      onFailure?.call(message);
       ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(_submissionError(w, e))));
+          .showSnackBar(SnackBar(content: Text(message)));
     }
   }
   return false;

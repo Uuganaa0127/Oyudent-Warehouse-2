@@ -337,6 +337,7 @@ class Workspace extends ChangeNotifier {
         baseUrl: InvoiceBook.defaultBaseUrl,
         token: user.token,
         branchIds: Map.of(branchIds),
+        catalogs: {branch: book},
         client: apiClient,
       );
       if (request == _invoiceRequest) invoices = result;

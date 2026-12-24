@@ -262,6 +262,7 @@ class InvoiceBook {
   bool get hasRemote => _online != null;
   bool partial = false;
   bool _listPartial = false;
+  bool get listPartial => _listPartial;
 
   InvoiceBook();
 
@@ -673,13 +674,17 @@ class InvoiceBook {
     required String baseUrl,
     required String token,
     Map<Branch, String>? branchIds,
+    Map<Branch, StockBook> catalogs = const {},
     http.Client? client,
   }) async {
     final request = ++_request;
     final transport = client ?? http.Client();
     try {
       final source = _InvoiceApi(baseUrl, token, transport);
-      final result = await source.load(branchIds: branchIds);
+      final result = await source.load(
+        branchIds: branchIds,
+        catalogs: catalogs,
+      );
       if (request != _request) return 0;
       _online = result;
       _listPartial = source.partial;

@@ -5,9 +5,30 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:oyudent_warehouse/main.dart';
 import 'package:oyudent_warehouse/stock.dart';
+import 'package:oyudent_warehouse/warehouse_art.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('3D column projection preserves the physical shelf addresses and stored plan', () {
+    final original = WarehousePlan.arranged([
+      'C-1-3',
+      'C-1-1',
+      'C-1-2',
+      'C-2-2',
+      'C-2-10',
+      'O-1-1',
+      'BOX',
+    ]);
+    final before = jsonEncode(original.toJson());
+    final scene = original.columnView();
+    expect(scene.positions, hasLength(4));
+    expect(scene.levelCodes('C-1-1'), ['C-1-1', 'C-1-2', 'C-1-3']);
+    expect(scene.rackFor('C-1-3'), 'C-1-1');
+    expect(scene.rackTitle('C-1-1'), 'C-1');
+    expect(scene.levelCodes('C-2-2'), ['C-2-2', 'C-2-10']);
+    expect(scene.codes, unorderedEquals(original.codes));
+    expect(jsonEncode(original.toJson()), before);
+  });
   const o = Branch.oyudent, c = Branch.centech;
   test(
     'Large shelf directories preserve branch ownership and code uniqueness',

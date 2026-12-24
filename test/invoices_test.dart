@@ -8,6 +8,89 @@ import 'package:oyudent_warehouse/stock.dart';
 
 void main() {
   const o = Branch.oyudent, c = Branch.centech;
+  for (final capped in [false, true]) {
+    test(
+      'Go receipt pages retain the first page and original quantity capped=$capped',
+      () async {
+        final docs = List.generate(
+          21,
+          (n) => {
+            'id': 'r$n',
+            'branch_id': '22',
+            'invoice_number': 'IN-$n',
+            'invoice_date': '2026-01-01',
+          },
+        );
+        final pages = <String?>[];
+        final client = MockClient((req) async {
+          final q = req.url.queryParameters;
+          final page = q['page'];
+          Object data = [];
+          switch (req.url.path) {
+            case '/branch/ref':
+              data = [
+                {'id': '22', 'name': 'Centech'},
+                {'id': '10', 'name': 'Oyudent'},
+              ];
+            case '/in-invoice/list' when q['branch_id'] == '22':
+              pages.add(page);
+              data = {
+                'items': !capped
+                    ? docs
+                    : page == '1'
+                    ? docs.skip(20).toList()
+                    : docs.take(20).toList(),
+                'page': int.parse(page ?? '0'),
+                'size': 20,
+                'total': 21,
+                'total_pages': 2,
+              };
+            case '/in-invoice/stock-detail/list':
+              data = [
+                {
+                  'branch_id': '22',
+                  'in_invoice_id': 'r0',
+                  'quantity': 1,
+                  'first_quantity': 7,
+                  'product_name': 'A',
+                  'unit_cost': 5,
+                },
+              ];
+            case '/order/internal-transfer/list':
+              expect(q['entity_a_name'], 'Centech');
+              expect(q['entity_b_name'], 'Oyudent');
+              data = [
+                {
+                  'id': 'item',
+                  'order_id': 'order',
+                  'branch_id': '10',
+                  'company_name': 'Centech',
+                  'invoice_number': 'OUT',
+                  'quantity': 3,
+                  'gross_unit_price': 4,
+                  'product_name': 'A',
+                },
+              ];
+          }
+          return http.Response(jsonEncode({'data': data}), 200);
+        });
+        final book = InvoiceBook();
+        await book.refresh(
+          baseUrl: 'https://example.invalid',
+          token: 'test',
+          client: client,
+        );
+        expect(pages, capped ? [null, '0', '1'] : [null]);
+        expect(book.incoming(c), hasLength(21));
+        expect(
+          book.incoming(c).singleWhere((d) => d.number == 'IN-0').quantity,
+          7,
+        );
+        expect(book.transfers(o).single.quantity, 3);
+        expect(book.transfers(c).single.number, 'OUT');
+      },
+    );
+  }
   final now = DateTime(2026, 12, 23, 15);
   late StockBook stock;
   late InvoiceBook book;

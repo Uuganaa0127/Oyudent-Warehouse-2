@@ -29,7 +29,12 @@ class DirectoryFixture {
   final writes = <http.Request>[];
   final groups = <String, List<Map<String, dynamic>>>{
     'COUNTRY': [
-      {'id': 1, 'name': 'Mongolia', 'code': 'MN', 'created_at': '2025-05-24'},
+      {
+        'id': 1,
+        'name': 'Mongolia',
+        'code': '51e96c86-dc22-420f-89e5-6362824ca44d',
+        'created_at': '2025-05-24T17:41:58Z',
+      },
       {'id': 2, 'name': 'Other branch', 'branch_id': '02'},
     ],
     'PRODUCT_MANUFACTURER': [
@@ -163,15 +168,16 @@ void main() {
       final api = DirectoryFixture();
       await api.open(t);
       expect(find.text('Mongolia'), findsOneWidget);
-      expect(find.textContaining('2025-05-24'), findsOneWidget);
+      expect(find.text('2025-05-24'), findsOneWidget);
+      expect(find.textContaining('51e96c86'), findsNothing);
       expect(find.text('Other branch'), findsNothing);
       expect(key('reference-group-weight'), findsNothing);
       await tap(t, key('reference-group-manufacturer'));
       expect(find.text('Same maker'), findsNWidgets(2));
       expect(find.text('Duplicate code'), findsOneWidget);
       expect(find.text('Read-only maker'), findsOneWidget);
-      expect(find.text('Supplier only'), findsNothing);
-      expect(find.text('Inferred maker'), findsNothing);
+      expect(find.text('Supplier only'), findsOneWidget);
+      expect(find.text('Inferred maker'), findsOneWidget);
       expect(
         t
             .widget<IconButton>(
