@@ -47,11 +47,12 @@ The signed-in reference editor reads the selected group directly through `/ref-d
 | GET `/warehouse/ref/list` | `warehouses` | Warehouse references |
 | POST `/warehouse/` | `saveWarehouse` | Create by name and address |
 | PUT `/warehouse/:id/layout` | `saveLayout` | Versioned grid, walls, rack dimensions and shelf IDs |
-| GET `/warehouse/locations` | `locationData`, `locations` | Warehouses, shelves, balances and movement history |
+| GET `/warehouse/locations` | `locationData`, `locations` | Warehouses, shelves, balances and recent branch-scoped history. Activity displays the shelf records alongside receipts and transfer orders without replaying changes to balances. |
 | POST `/warehouse/locations` | `saveLocation` | `kind=save` creates or edits a shelf. `kind=move` moves stock between locations |
 | GET `/order/get-available-stocks` | `stocks` | Received balances by branch with only_received=1 and permission-scoped costs |
 | GET `/order/list` | `orders` | Optional `status_code`, including `ORDER_STATUS_PENDING` and `ORDER_STATUS_DELIVERED` |
 | GET `/order/detail/{id}` | `orderDetails` | Normalize `items`, `lines` or `products` to `items` |
+| POST `/order/` | `updateReturnedTransfer` | Update an existing returned transfer with its original POS order ID and sending branch after confirmation |
 | GET `/order/internal-transfer/list` | `internalTransfers` | Account-level POS comparisons between branches |
 | GET `/in-invoice/list` | `receipts` | Receiving branch owns each invoice, including one linked to another branch's order |
 | GET `/in-invoice/stock-detail/list` | `stockDetails` | Optional `in_invoice_id` for lines of a selected receipt |
@@ -61,7 +62,7 @@ The signed-in reference editor reads the selected group directly through `/ref-d
 | GET `/warehouse/counts/review` | `reviewCounts` | Reports available to the reviewer or detail by `id` |
 | POST `/warehouse/counts/decision` | `decideCount` | `id`, `action` set to `approved` or `rejected`, and `reason` |
 
-Opening a received invoice runs a detail query with both `in_invoice_id` and `branch_id`. The editor requires complete original line identities and uses `first_quantity` for the received amount. The pre-save query checks for changes to the original details. Updates post the existing invoice `id` and each original `stock_id` without resubmitting shelf placements. Linked transfers remain read-only.
+Opening a received invoice runs a detail query with both `in_invoice_id` and `branch_id`. The editor requires complete original line identities and uses `first_quantity` for the received amount. The pre-save query checks for changes to the original details. Updates post the existing invoice `id` and each original `stock_id` without resubmitting shelf placements. Linked receiving records remain read-only. Edit the corresponding returned order from Transfers.
 
 A receipt item groups `product_id`, `product_variant_id`, `unit_cost`, `net_unit_price`, `gross_unit_price` and `expiration_date`. Each item contains `lines` with `warehouse_id`, `quantity`, `batch_number` and optional `placements`, `stock_id` and `include_in_stock_report`. The client sets the branch on the header and each item. The original project uses POS reads for intercompany transfers. It did not expose an admin route for creating POS sales or deleting remote shelves.
 
@@ -76,7 +77,7 @@ Server-only inbox and archive calls are disabled on direct admin connections. Th
 
 ## Connected screens
 
-The signed-in Overview, Inventory, All products, Receipts, Transfers, Warehouses, Stock count and Reference data screens use the selected branch. Incoming invoices stay in the account’s local drafts until confirmation. Layouts are versioned on the server. Older servers without layout_version retain local storage. New warehouse records and shelf addresses use the API. POS transfers are view-only. A missing server endpoint cannot be replaced by a local balance change. The approval importer is read-only and does not start another app.
+The signed-in Overview, Inventory, All products, Receipts, Transfers, Warehouses, Stock count and Reference data screens use the selected branch. Incoming invoices stay in the account’s local drafts until confirmation. Layouts are versioned on the server. Older servers without layout_version retain local storage. New warehouse records and shelf addresses use the API. Create transfers in POS. Only the sending branch can edit a returned order. The app reloads its details to check for conflicts before saving. A missing server endpoint cannot be replaced by a local balance change. The approval importer is read-only and does not start another app.
 
 ## Verification
 

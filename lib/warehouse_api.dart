@@ -880,6 +880,29 @@ class WarehouseApi {
     return {...data, 'items': items};
   }
 
+  /// POS updates use the existing order ID and the sending branch.
+  Future<void> updateReturnedTransfer(
+    String branch,
+    String id,
+    WarehouseApiRow payload,
+  ) async {
+    if (_required(payload['id']) != _required(id) ||
+        _required(payload['branchId']) != _required(branch) ||
+        _rows(payload['items']).isEmpty) {
+      throw _invalid;
+    }
+    _required(payload['companyId']);
+    final response = await _post('/order/', null, payload);
+    final data = response['data'];
+    final savedId = _text(
+      data is Map ? data['id'] ?? data['order_id'] : response['id'],
+    );
+    if ((response['status'] != 'success' && response['success'] != true) ||
+        (savedId.isNotEmpty && savedId != id)) {
+      throw _uncertain;
+    }
+  }
+
   Future<List<WarehouseApiRow>> receipts(String branch) => _list(
     '/in-invoice/list',
     branch: branch,

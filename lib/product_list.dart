@@ -554,7 +554,7 @@ extension _FullCatalog on _HomeState {
                 key: ValueKey('label-${v.id}'),
                 onPressed: () => showBarcodeLabel(context, w, v),
                 icon: const Icon(Icons.print_outlined, size: 17),
-                label: Text(t('Barcode label', 'Баркод хэвлэх')),
+                label: Text(t('Barcode / QR label', 'Баркод / QR хэвлэх')),
               ),
               TextButton.icon(
                 key: ValueKey('receive-${v.id}'),

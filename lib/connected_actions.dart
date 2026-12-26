@@ -18,6 +18,31 @@ class ConnectedActions {
     return code;
   }
 
+  Future<String> _generateBarcode(
+    String supplierCode,
+    String categoryCode,
+    Set<String> reserved,
+  ) async {
+    final code = await source.api.generateBarcode(
+      source.scope,
+      supplierCode: supplierCode,
+      categoryCode: categoryCode,
+    );
+    if (code.length > 100 || !Barcode128.supports(code)) {
+      throw const WarehouseApiException(
+        'The generated barcode is invalid. Enter a barcode manually.',
+        'Үүсгэсэн баркод буруу байна. Баркодоо гараар оруулна уу.',
+      );
+    }
+    if (!reserved.add(code.toLowerCase())) {
+      throw const WarehouseApiException(
+        'The generated barcode is already in use. Enter a different barcode.',
+        'Үүсгэсэн баркод бүртгэлтэй байна. Өөр баркод оруулна уу.',
+      );
+    }
+    return code;
+  }
+
   Future<List<(String, String)>> saveCatalog(
     List<Variant> variants, {
     required Set<int> automaticBarcodes,
@@ -77,18 +102,11 @@ class ConnectedActions {
       ],
     };
     for (final index in automaticBarcodes) {
-      final code = await api.generateBarcode(
-        scope,
-        supplierCode: supplier,
-        categoryCode: category,
+      fields[index]['barCode'] = await _generateBarcode(
+        supplier,
+        category,
+        reserved,
       );
-      if (!reserved.add(code.toLowerCase()) || code.isEmpty) {
-        throw const WarehouseApiException(
-          'The generated barcode is already in use. Enter a different barcode.',
-          'Үүсгэсэн баркод бүртгэлтэй байна. Өөр баркод оруулна уу.',
-        );
-      }
-      fields[index]['barCode'] = code;
     }
     final saved = <(String, String)>[];
     try {
@@ -139,7 +157,7 @@ class ConnectedActions {
 
   /// Group the reviewed lines by variant, MNT prices and expiry, then merge
   /// lots within each warehouse, retaining shelf assignments.
-  Future<void> receive(StockBook preview, WarehouseInvoice invoice) async {
+  Future<String> receive(StockBook preview, WarehouseInvoice invoice) async {
     if (invoice.to != source.branch || invoice.transfer) throw _refreshNeeded;
     final items = <String, WarehouseApiRow>{};
     final lotGroups = <String, String>{};
@@ -211,11 +229,18 @@ class ConnectedActions {
         'quantity': line.quantity.toString(),
       });
     }
-    await source.api.saveReceipt(source.scope, {
+    final saved = await source.api.saveReceipt(source.scope, {
       'invoice_number': invoice.number,
       'in_invoice_date': invoice.time.toIso8601String().split('T').first,
       'list': items.values.toList(),
     });
+    // Older servers only acknowledge a successful post. Keep that success
+    // distinct from an ID we can subsequently verify against the list.
+    final data = saved['data'];
+    final raw = data is Map
+        ? data['in_invoice_id'] ?? data['inInvoiceId'] ?? data['id']
+        : saved['in_invoice_id'] ?? saved['inInvoiceId'] ?? saved['id'];
+    return raw is String || raw is num ? raw.toString().trim() : '';
   }
 }
 
@@ -227,8 +252,9 @@ const _refreshNeeded = WarehouseApiException(
 Future<T> _savingOnline<T>(
   BuildContext context,
   Workspace w,
-  Future<T> Function(ConnectedStock) action,
-) async {
+  Future<T> Function(ConnectedStock) action, {
+  String? progressMessage,
+}) async {
   final source = w.remote;
   if (source == null ||
       source.branch != w.branch ||
@@ -251,10 +277,11 @@ Future<T> _savingOnline<T>(
             gap(16),
             Expanded(
               child: Text(
-                w.t(
-                  'Saving to ${w.branchName}…',
-                  '${w.branchName} салбарт хадгалж байна…',
-                ),
+                progressMessage ??
+                    w.t(
+                      'Saving to ${w.branchName}…',
+                      '${w.branchName} салбарт хадгалж байна…',
+                    ),
               ),
             ),
           ],

@@ -7,7 +7,7 @@ import 'package:http/http.dart' as http;
 import 'stock.dart';
 import 'money.dart';
 import 'receipt_links.dart';
-import 'warehouse_api.dart' show WarehouseApi;
+import 'warehouse_api.dart' show WarehouseApi, WarehouseListPage;
 import 'warehouse_api_branches.dart';
 
 part 'invoice_api.dart';
@@ -150,6 +150,51 @@ class WarehouseInvoice {
     (sum, line) => sum + (line.originalQuantity ?? line.quantity),
   );
   bool get transfer => from != null;
+  bool get returnedTransfer =>
+      remote &&
+      transfer &&
+      !showIncoming &&
+      showTransfer &&
+      status == 'RETURNED' &&
+      remoteId.isNotEmpty &&
+      branchId.isNotEmpty;
+
+  /// Use only the current order's own lines for edits, never report rows or
+  /// the receiving branch's linked stock entries.
+  WarehouseInvoice resolveReturnedOrder(
+    Map<String, dynamic> data,
+    StockBook catalog,
+  ) {
+    if (!returnedTransfer ||
+        _state(data) != 'RETURNED' ||
+        _text(data['id']) != remoteId ||
+        _text(data['branch_id']) != branchId ||
+        _site(_text(data['company_name']), strict: true) != to ||
+        !_mntCurrency(data) ||
+        data['items'] is! List) {
+      throw const FormatException('Order is not an editable transfer.');
+    }
+    final rows = (data['items'] as List).cast<_Row>();
+    final result = _invoice(
+      data,
+      remoteId,
+      rows,
+      to,
+      from,
+      true,
+      branchId: branchId,
+      catalog: catalog,
+    );
+    if (result.partial ||
+        result._inferredDate ||
+        result.lines.length != rows.length ||
+        rows.length < lines.length ||
+        (number.isNotEmpty && result.number != number)) {
+      throw const FormatException('Refresh this transfer.');
+    }
+    return result;
+  }
+
   bool get canEditReceipt =>
       remote &&
       detailsLoaded &&
@@ -263,6 +308,10 @@ class InvoiceBook {
   bool partial = false;
   bool _listPartial = false;
   bool get listPartial => _listPartial;
+  Set<String> _incompleteReceipts = const {};
+  Map<String, int> _receiptHttpErrors = const {};
+  bool receiptsIncomplete(String site) => _incompleteReceipts.contains(site);
+  int? receiptHttpError(String site) => _receiptHttpErrors[site];
 
   InvoiceBook();
 
@@ -310,7 +359,9 @@ class InvoiceBook {
     bool Function(WarehouseInvoice) keep,
     String query,
   ) =>
-      (_online ?? _local).where((i) => keep(i) && i.matches(query)).toList()
+      (_online ?? _local)
+          .where((i) => keep(i) && (query.isEmpty || i.matches(query)))
+          .toList()
         ..sort((a, b) => b.time.compareTo(a.time));
 
   List<WarehouseInvoice> incoming(Branch branch, {String query = ''}) =>
@@ -659,6 +710,8 @@ class InvoiceBook {
     _request++;
     _online = remote._online;
     _listPartial = remote._listPartial;
+    _incompleteReceipts = remote._incompleteReceipts;
+    _receiptHttpErrors = remote._receiptHttpErrors;
     partial = remote.partial;
   }
 
@@ -666,6 +719,8 @@ class InvoiceBook {
     _request++;
     _online = null;
     _listPartial = false;
+    _incompleteReceipts = const {};
+    _receiptHttpErrors = const {};
     partial = false;
   }
 
@@ -675,6 +730,7 @@ class InvoiceBook {
     required String token,
     Map<Branch, String>? branchIds,
     Map<Branch, StockBook> catalogs = const {},
+    List<WarehouseInvoice> previousReceipts = const [],
     http.Client? client,
   }) async {
     final request = ++_request;
@@ -686,6 +742,26 @@ class InvoiceBook {
         catalogs: catalogs,
       );
       if (request != _request) return 0;
+      _incompleteReceipts = source.incompleteReceipts;
+      _receiptHttpErrors = source.receiptHttpErrors;
+      // Only the signed-in workspace supplies previous rows, after clearing
+      // them on site or session changes. Never revive a cancelled receipt or
+      // carry old results across a denied request or a successful empty list.
+      if (_incompleteReceipts.isNotEmpty && previousReceipts.isNotEmpty) {
+        final present = {for (final doc in result) doc.id};
+        for (final doc in previousReceipts) {
+          final site = doc.branchId;
+          if (doc.remote &&
+              doc.showIncoming &&
+              branchIds?[doc.to] == site &&
+              receiptsIncomplete(site) &&
+              receiptHttpError(site) != 403 &&
+              !source.inactiveReceipts.contains((site, doc.remoteId)) &&
+              present.add(doc.id)) {
+            result.add(doc);
+          }
+        }
+      }
       _online = result;
       _listPartial = source.partial;
       partial = _listPartial || result.any((doc) => doc.partial);

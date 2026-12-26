@@ -264,6 +264,57 @@ class _ConnectedLocations extends Locations {
       .toList();
 }
 
+/// A historical shelf record can outlive its stock row. It describes the
+/// operation, not necessarily a change to the whole branch's balance.
+class ShelfMovement {
+  ShelfMovement._(_Row row, this.warehouse)
+    : id = _read(row, 'movement_id'),
+      stockId = _read(row, 'stock_id'),
+      warehouseId = _read(row, 'warehouse_id'),
+      kind = _read(row, 'kind').toLowerCase(),
+      product = _read(row, 'product product_name productName'),
+      ref = _read(row, 'sku ref_number refNumber'),
+      barcode = _read(row, 'barcode bar_code barCode'),
+      lot = _read(row, 'batch_number batchNumber lot'),
+      source = _read(row, 'source'),
+      destination = _read(row, 'destination'),
+      time = DateTime.tryParse(_read(row, 'created_at createdAt'))?.toLocal(),
+      quantity = _value(row['quantity'] ?? row['qty']),
+      expected = _value(row['expected']);
+
+  final String id,
+      stockId,
+      warehouseId,
+      warehouse,
+      kind,
+      product,
+      ref,
+      barcode,
+      lot,
+      source,
+      destination;
+  final DateTime? time;
+  final num? quantity, expected;
+
+  static num? _value(Object? raw) {
+    final number = num.tryParse('$raw');
+    return number != null && number.isFinite ? number : null;
+  }
+
+  late final search = [
+    id,
+    stockId,
+    warehouse,
+    kind,
+    product,
+    ref,
+    barcode,
+    lot,
+    source,
+    destination,
+  ].join(' ').toLowerCase();
+}
+
 class ConnectedStock {
   ConnectedStock._(this.branch, this.branchId, this.warnings);
   late final WarehouseApi api;
@@ -273,6 +324,9 @@ class ConnectedStock {
   final List<String> warnings;
   late final bool catalogAvailable;
   late final bool stockAvailable;
+  late final bool shelvesAvailable;
+  late final bool historyAvailable;
+  final shelfHistory = <ShelfMovement>[];
   final _refs = _ConnectedReferences();
   References get refs => _refs;
   final _sites = _ConnectedLocations();
@@ -507,6 +561,10 @@ class ConnectedStock {
   final layouts = <String, _Row>{};
 
   void _loadPlaces(_Row data) {
+    // The warehouse directory fallback has no shelf list. An empty list
+    // from the locations endpoint is a successful read of an empty site.
+    shelvesAvailable = data['locations'] is List;
+    historyAvailable = data['history'] is List;
     final empty = StockBook.empty();
     for (final row in _rows(data['warehouses'])) {
       final id = _read(row, 'id warehouse_id warehouseId');
@@ -546,6 +604,21 @@ class ConnectedStock {
       _shelves[_normalized(code)] = id;
       _shelfWarehouses[_normalized(code)] = owner;
     }
+    final seen = <(String, String)>{};
+    for (final row in _rows(data['history'])) {
+      final owner = _read(row, 'warehouse_id');
+      final site = _warehouseNames[owner];
+      if (site == null) continue;
+      final name = _read(row, 'warehouse');
+      final movement = ShelfMovement._(row, name.isEmpty ? site : name);
+      if (movement.id.isNotEmpty && !seen.add((owner, movement.id))) continue;
+      shelfHistory.add(movement);
+    }
+    shelfHistory.sort(
+      (a, b) => (b.time?.millisecondsSinceEpoch ?? -1).compareTo(
+        a.time?.millisecondsSinceEpoch ?? -1,
+      ),
+    );
   }
 
   void _variant(String parent, _Row row, {bool catalog = false}) {

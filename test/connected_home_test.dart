@@ -49,7 +49,7 @@ http.Response fixture(http.Request req) {
     ],
     '/warehouse/locations' => {
       'warehouses': [
-        {'id': 2, 'name': 'Site $id'},
+        {'id': 2, 'name': 'Site $id', if (id == '38') 'layout_version': 0},
       ],
       'locations': [
         {'id': 31, 'warehouse_id': 2, 'code': 'O-1-1'},
@@ -116,10 +116,15 @@ void main() {
       expect(w.invoices.hasRemote, isTrue);
       await tap(find.text('Warehouses'));
       expect(find.text('Site 12'), findsWidgets);
+      expect(find.text('Shelf codes · Server'), findsOneWidget);
+      expect(find.text('3D map · This device'), findsOneWidget);
       await tap(find.byTooltip('Switch branch'));
       await tap(find.text('Centech').last);
       expect(w.items.single.name, 'Medical 38');
       expect(find.text('Site 38'), findsWidgets);
+      expect(find.text('Shelf codes · Server'), findsOneWidget);
+      expect(find.text('3D map · Server'), findsOneWidget);
+      expect(find.text('3D map · This device'), findsNothing);
       await tap(find.text('All products'));
       expect(find.text('Medical 38'), findsWidgets);
       await tap(find.text('Transfers'));
@@ -134,6 +139,167 @@ void main() {
         sent.map((r) => r.headers['Authorization']),
         everyElement('Bearer auth-one'),
       );
+    },
+  );
+
+  for (final shared in [false, true]) {
+    testWidgets('Adding a shelf on a branch with shared map = $shared', (
+      t,
+    ) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1360, 970);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final writes = <http.Request>[];
+      final w = Workspace(
+        StockBook.empty(),
+        apiClient: MockClient((r) async {
+          if (r.method != 'GET') {
+            writes.add(r);
+            return success(r.method == 'PUT' ? {'version': 1} : true);
+          }
+          final response = fixture(r);
+          if (!r.url.path.endsWith('/warehouse/locations')) return response;
+          final data = jsonDecode(response.body)['data'];
+          final site = data['warehouses'].single;
+          if (writes.isNotEmpty) {
+            data['locations'].add({
+              'id': 32,
+              'warehouse_id': 2,
+              'code': 'BLUE',
+            });
+          }
+          if (shared) {
+            site['layout_version'] = writes.length == 2 ? 1 : 0;
+            if (writes.length == 2) {
+              site['layout'] = jsonDecode(writes.last.body)['layout'];
+            }
+          }
+          return success(data);
+        }),
+      );
+      w.enter(account: user('shelf'));
+      await t.pumpWidget(WarehouseApp(model: w));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Warehouses'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Add shelf'));
+      await t.pumpAndSettle();
+      // Submit immediately, before another frame paints the new preview.
+      await t.enterText(find.byKey(const ValueKey('location-name')), 'BLUE');
+      await t.tap(find.byKey(const ValueKey('location-save')));
+      await t.pumpAndSettle();
+      expect(writes.map((r) => r.method), ['POST', if (shared) 'PUT']);
+      expect(
+        writes.map((r) => r.url.queryParameters['branch_id']),
+        everyElement('12'),
+      );
+      expect(writes.first.url.path, endsWith('/warehouse/locations'));
+      expect(jsonDecode(writes.first.body), {
+        'kind': 'save',
+        'warehouse_id': '2',
+        'code': 'BLUE',
+      });
+      if (shared) {
+        expect(writes.last.url.path, endsWith('/warehouse/2/layout'));
+        final body = jsonDecode(writes.last.body);
+        expect(body['version'], 0);
+        expect(body['layout']['shelf_ids'], {'O-1-1': '31', 'BLUE': '32'});
+      }
+      expect(w.shelves, contains('BLUE'));
+      expect(w.items.single.qty, 4);
+      expect(w.items.single.shelf, 'O-1-1');
+    });
+  }
+
+  testWidgets('A warehouse directory alone does not imply shelf sync', (
+    t,
+  ) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1360, 970);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    var unavailable = true;
+    final site = {'id': 2, 'name': 'Site 12'};
+    final w = Workspace(
+      StockBook.empty(),
+      apiClient: MockClient((r) async {
+        expectSync(r.method, 'GET');
+        if (r.url.path.endsWith('/warehouse/locations')) {
+          if (unavailable) return http.Response('', 503);
+          return success({
+            'warehouses': [site],
+            'locations': [],
+            'rows': [],
+          });
+        }
+        if (r.url.path.endsWith('/warehouse/ref/list')) return success([site]);
+        return fixture(r);
+      }),
+    );
+    w.enter(account: user('reader'));
+    await t.pumpWidget(WarehouseApp(model: w));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Warehouses'));
+    await t.pumpAndSettle();
+    expect(find.text('Site 12'), findsWidgets);
+    expect(find.text('Shelf data unavailable'), findsOneWidget);
+    expect(find.text('Shelf codes · Server'), findsNothing);
+    expect(find.text('No shelves yet'), findsNothing);
+    expect(
+      t.widget<TextButton>(find.byKey(const ValueKey('edit-layout'))).onPressed,
+      isNull,
+    );
+    unavailable = false;
+    await t.tap(find.text('Reload shelves'));
+    await t.pumpAndSettle();
+    expect(find.text('No shelves yet'), findsOneWidget);
+    expect(find.text('Shelf codes · Server'), findsOneWidget);
+    expect(find.text('3D map · This device'), findsOneWidget);
+  });
+
+  test(
+    'A local drawing survives refresh until the site supports shared edits',
+    () async {
+      Map<String, dynamic> drawing(int width) => {
+        'rows': 3,
+        'columns': 4,
+        'bayWidth': width,
+        'walls': [],
+        'racks': {
+          'O-1-1': [0, 0, 1],
+        },
+      };
+      var share = false;
+      final w = Workspace(
+        StockBook.empty(),
+        readProfile: (_) async => jsonEncode({
+          'branch': 'oyudent',
+          'plans': {'12:Site 12': drawing(320)},
+        }),
+        apiClient: MockClient((r) async {
+          expectSync(r.method, 'GET');
+          final response = fixture(r);
+          if (!r.url.path.endsWith('/warehouse/locations')) return response;
+          final data = jsonDecode(response.body)['data'];
+          final site = data['warehouses'].single;
+          site['layout'] = drawing(260);
+          if (share) site['layout_version'] = 0;
+          return success(data);
+        }),
+      );
+      w.enter(account: user('map'));
+      while (w.onlineBusy || w.invoicesBusy) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      double width() =>
+          w.locations.layout(w.branch, w.book, 'Site 12').bayWidth;
+      expect(width(), 320);
+      await w.refreshOnline();
+      expect(width(), 320);
+      share = true;
+      await w.refreshOnline();
+      expect(width(), 260);
     },
   );
 

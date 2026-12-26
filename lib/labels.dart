@@ -17,13 +17,16 @@ void showBarcodeLabel(
     if (item?.expiry != null) '${t("Expiry", "Хугацаа")} ${date(item?.expiry)}',
   ].join('  ·  ');
   bool useLot = false, busy = false;
+  bool useQr = !Barcode128.supports(barcode);
   String feedback = '';
   showDialog<void>(
     context: context,
     builder: (context) => StatefulBuilder(
       builder: (c, refresh) {
         final code = useLot ? lot : barcode;
-        final symbol = Barcode128.supports(code) ? Barcode128(code) : null;
+        final LabelSymbol? symbol = useQr
+            ? (QrLabel.supports(code) ? QrLabel(code) : null)
+            : (Barcode128.supports(code) ? Barcode128(code) : null);
         Future<void> export(bool preview) async {
           if (busy || symbol == null) return;
           refresh(() {
@@ -41,7 +44,7 @@ void showBarcodeLabel(
               mn: w.mn,
             );
             final done = await exportLabelDocument(
-              labelFileName(code, lot: useLot),
+              labelFileName(code, lot: useLot, qr: useQr),
               html,
               preview: preview,
             );
@@ -69,10 +72,30 @@ void showBarcodeLabel(
         }
 
         return _Sheet(
-          title: t('Barcode label', 'Баркод шошго'),
+          title: t('Barcode / QR label', 'Баркод / QR шошго'),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              Wrap(
+                spacing: 8,
+                runSpacing: 5,
+                children: [
+                  for (final qr in [false, true])
+                    ChoiceChip(
+                      key: ValueKey(qr ? 'format-qr' : 'format-barcode'),
+                      selected: useQr == qr,
+                      selectedColor: soft,
+                      label: Text(qr ? t('QR code', 'QR код') : 'Code 128'),
+                      onSelected: busy
+                          ? null
+                          : (_) => refresh(() {
+                              useQr = qr;
+                              feedback = '';
+                            }),
+                    ),
+                ],
+              ),
+              gap(10),
               if (lot.isNotEmpty) ...[
                 Wrap(
                   spacing: 8,
@@ -152,13 +175,24 @@ void showBarcodeLabel(
                       Semantics(
                         label: code,
                         image: true,
-                        child: SizedBox(
-                          height: 86,
-                          child: CustomPaint(
-                            key: const ValueKey('barcode-art'),
-                            painter: _BarcodePainter(symbol),
+                        child: switch (symbol) {
+                          QrLabel() => Center(
+                            child: SizedBox.square(
+                              dimension: 152,
+                              child: CustomPaint(
+                                key: const ValueKey('qr-art'),
+                                painter: _QrPainter(symbol),
+                              ),
+                            ),
                           ),
-                        ),
+                          Barcode128() => SizedBox(
+                            height: 86,
+                            child: CustomPaint(
+                              key: const ValueKey('barcode-art'),
+                              painter: _BarcodePainter(symbol),
+                            ),
+                          ),
+                        },
                       ),
                       gap(7),
                       SelectableText(
@@ -168,10 +202,15 @@ void showBarcodeLabel(
                       ),
                     ] else
                       Text(
-                        t(
-                          'Code 128 supports printable Latin characters, digits and symbols. Select the variant barcode to keep the lot as text.',
-                          'Code 128 нь латин үсэг, тоо, тэмдэгт дэмжинэ. Хувилбарын баркод сонгож, цувралыг бичвэрээр хэвлэнэ үү.',
-                        ),
+                        useQr
+                            ? t(
+                                'Select a shorter, non-empty code.',
+                                'Хоосон бус богино код сонгоно уу.',
+                              )
+                            : t(
+                                'Choose QR code to print non-Latin characters.',
+                                'Кирилл болон бусад үсэг хэвлэх бол QR код сонгоно уу.',
+                              ),
                         style: txt(13, FontWeight.w500, amber),
                       ),
                   ],
@@ -180,7 +219,12 @@ void showBarcodeLabel(
               gap(12),
               if (canExportLabel) ...[
                 Text(
-                  symbol != null && symbol.modules > 620
+                  useQr
+                      ? t(
+                          'Print at actual size. Keep the white border around the QR code.',
+                          'Бодит хэмжээгээр хэвлэж, QR кодын цагаан хүрээг үлдээнэ үү.',
+                        )
+                      : symbol != null && symbol.modules > 620
                       ? t(
                           'Use wide paper at actual size for this long barcode.',
                           'Урт баркодыг өргөн цаасан дээр бодит хэмжээгээр хэвлэнэ үү.',
@@ -251,6 +295,31 @@ void showBarcodeLabel(
       },
     ),
   );
+}
+
+class _QrPainter extends CustomPainter {
+  const _QrPainter(this.symbol);
+  final QrLabel symbol;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final ink = Paint()
+      ..color = Colors.black
+      ..isAntiAlias = false;
+    final step = size.shortestSide / symbol.modules;
+    final origin = Offset(
+      (size.width - size.shortestSide) / 2,
+      (size.height - size.shortestSide) / 2,
+    );
+    for (final (x, y) in symbol.dark) {
+      canvas.drawRect(
+        Rect.fromLTWH(x * step, y * step, step, step).shift(origin),
+        ink,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_QrPainter old) => old.symbol.value != symbol.value;
 }
 
 class _BarcodePainter extends CustomPainter {

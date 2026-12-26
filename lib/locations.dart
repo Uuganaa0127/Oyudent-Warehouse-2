@@ -302,17 +302,24 @@ Future<_ShelfDraft?> _newShelf(
   }
   var name = '$number', destination = warehouse, levels = 3;
   String? error;
+
+  (String, bool, int?, List<String>) currentAddress() {
+    final raw = name.trim();
+    final numeric = RegExp(r'^\d+$').hasMatch(raw);
+    final rack = int.tryParse(raw);
+    final codes = numeric
+        ? [for (var n = 1; n <= levels; n++) '$prefix-$rack-$n']
+        : [raw];
+    return (raw, numeric, rack, codes);
+  }
+
   return showDialog<_ShelfDraft>(
     context: context,
     builder: (c) => StatefulBuilder(
       builder: (c, refresh) {
-        final raw = name.trim();
-        final numeric = RegExp(r'^\d+$').hasMatch(raw);
-        final rack = int.tryParse(raw);
-        final codes = numeric
-            ? [for (var n = 1; n <= levels; n++) '$prefix-$rack-$n']
-            : [raw];
         void submit() {
+          // A scanner can submit before the preview renders the last edit.
+          final (raw, numeric, rack, codes) = currentAddress();
           if (raw.isEmpty || numeric && (rack == null || rack < 1)) {
             refresh(
               () => error = t(
@@ -337,6 +344,7 @@ Future<_ShelfDraft?> _newShelf(
           );
         }
 
+        final (raw, numeric, rack, codes) = currentAddress();
         return AlertDialog(
           scrollable: true,
           insetPadding: const EdgeInsets.symmetric(
@@ -509,7 +517,7 @@ class _RackSceneState extends State<_RackScene> {
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
-                colors: [Color(0xfff6f8ff), Color(0xffe8edff)],
+                colors: [Color(0xfff5faff), Color(0xffe1eef9)],
               ),
             ),
             child: ClipRect(
@@ -776,9 +784,9 @@ class _RackPainter extends CustomPainter {
       width,
       depth,
       7,
-      0xffd6def7,
-      0xff9baadd,
-      0xff798acf,
+      0xffd3e5f4,
+      0xff99b9d7,
+      0xff7298c3,
     );
     for (var i = 0; i <= cols; i++) {
       flat((i - cols * .5) * sx - 1, -depth / 2, 0, 2, depth, 0xaaffffff);
@@ -811,7 +819,7 @@ class _RackPainter extends CustomPainter {
         horizontal ? sx + 6 : 6,
         horizontal ? 6 : sy + 6,
         21,
-        0xff7488df,
+        0xff7098cb,
         0xff43508e,
         0xff344074,
       );
@@ -822,9 +830,9 @@ class _RackPainter extends CustomPainter {
         horizontal ? sx + 6 : 6,
         horizontal ? 6 : sy + 6,
         2,
-        0xffbdd1ff,
-        0xff849dee,
-        0xff7783bd,
+        0xffbcdcf9,
+        0xff7da8da,
+        0xff6088b0,
       );
     }
     final ordered = List<int>.generate(n, (i) => i)
@@ -853,8 +861,8 @@ class _RackPainter extends CustomPainter {
       final horizontal = plan.hasColumns(code);
       final numbered = !horizontal && plan.numbered.contains(code);
       if (lit) {
-        flat(a - 54, b - 33, 0, 108, 66, 0xff554bdb);
-        flat(a - 51, b - 30, 0, 102, 60, 0xffbdc2ff);
+        flat(a - 54, b - 33, 0, 108, 66, 0xff315dc7);
+        flat(a - 51, b - 30, 0, 102, 60, 0xffb4d8f7);
       }
       flat(a - 45, b - 15, 0, 92, 40, 0x4527348c);
       final levels = horizontal ? 3 : plan.tiers(code);
@@ -868,7 +876,7 @@ class _RackPainter extends CustomPainter {
             3,
             3,
             rackHeight * h,
-            0xffabbcff,
+            0xffa0c7ef,
             0xff334078,
             0xff202d63,
           );
@@ -890,9 +898,9 @@ class _RackPainter extends CustomPainter {
               span,
               32,
               3 * h,
-              chosen ? 0xffffe296 : 0xffacbffc,
-              chosen ? 0xffffa228 : 0xff596cd5,
-              chosen ? 0xffca7408 : 0xff39488a,
+              chosen ? 0xffffe296 : 0xffa7ceef,
+              chosen ? 0xffffa228 : 0xff4c80c4,
+              chosen ? 0xffca7408 : 0xff2c527d,
             );
             if ((quantity[Locations._key(address)] ?? 0) > level) {
               cube(
@@ -916,7 +924,7 @@ class _RackPainter extends CustomPainter {
                 bar,
                 30,
                 19 * h,
-                0xffabbcff,
+                0xffa0c7ef,
                 0xff344688,
                 0xff263864,
               );
@@ -939,14 +947,14 @@ class _RackPainter extends CustomPainter {
           highlight
               ? 0xffffe296
               : lit
-              ? 0xff8b86ff
-              : 0xffacbffc,
+              ? 0xff78b2f3
+              : 0xffa7ceef,
           highlight
               ? 0xffffa228
               : lit
-              ? 0xff4438e5
-              : 0xff596cd5,
-          highlight ? 0xffca7408 : 0xff39488a,
+              ? 0xff235cca
+              : 0xff4c80c4,
+          highlight ? 0xffca7408 : 0xff2c527d,
         );
         for (int k = 0; k < 3; k++) {
           final i = s > 0 ? k : 2 - k;
@@ -984,7 +992,7 @@ class _RackPainter extends CustomPainter {
           3,
           3,
           (rackHeight - 1) * h,
-          0xff93a6fd,
+          0xff93bdf0,
           0xff344688,
           0xff2b356a,
         );
@@ -2077,7 +2085,7 @@ class _PlanPainter extends CustomPainter {
       canvas.drawRRect(
         round,
         Paint()
-          ..color = active ? const Color(0xff4536c9) : const Color(0xffb4bce9)
+          ..color = active ? const Color(0xff255ac3) : const Color(0xffa7c6e8)
           ..style = PaintingStyle.stroke,
       );
       final tiers = plan.tiers(e.key);
@@ -2117,7 +2125,7 @@ class _PlanPainter extends CustomPainter {
             brush
               ..color = active
                   ? const Color(0xffecd795)
-                  : const Color(0xff9da4e5),
+                  : const Color(0xff91b9e6),
           );
         }
       }
@@ -2185,6 +2193,72 @@ class _LocationExplorerState extends State<_LocationExplorer> {
 
   List<String> get shelves =>
       sites.shelves(w.branch, w.book, warehouse: warehouse);
+
+  bool get shelvesReady {
+    final source = w.remote;
+    return !w.connected ||
+        (source != null &&
+            source.branchId == w.branchIds[w.branch] &&
+            !w.onlineBusy &&
+            w.onlineError.isEmpty &&
+            source.shelvesAvailable);
+  }
+
+  Widget storageStatus(ConnectedStock? source, int? version) {
+    if (!w.connected) {
+      return badge(t('Demo · This device', 'Туршилт · Энэ төхөөрөмж'), muted);
+    }
+    if (w.onlineBusy) {
+      return badge(t('Loading shelves…', 'Тавиур ачаалж байна…'), muted);
+    }
+    if (source == null || !shelvesReady) {
+      return badge(
+        t('Shelf data unavailable', 'Тавиурын мэдээлэл авах боломжгүй'),
+        amber,
+      );
+    }
+    if (source.warehouseId(warehouse).isEmpty) {
+      return badge(
+        t('Add a warehouse first', 'Эхлээд агуулах нэмнэ үү'),
+        muted,
+      );
+    }
+    final shared = version != null;
+    return Wrap(
+      spacing: 8,
+      runSpacing: 6,
+      children: [
+        Tooltip(
+          message: t(
+            'Shelf codes were loaded from the selected branch.',
+            'Сонгосон салбараас тавиурын кодуудыг татсан.',
+          ),
+          child: badge(
+            t('Shelf codes · Server', 'Тавиурын код · Сервер'),
+            teal,
+          ),
+        ),
+        Tooltip(
+          message: shared
+              ? t(
+                  'Save layout sends rack positions and walls to the server.',
+                  'Зураглалыг хадгалахад тавиурын байрлал, ханыг сервер рүү илгээнэ.',
+                )
+              : t(
+                  'This warehouse saves map edits on this device only.',
+                  'Энэ агуулахын зураглалын өөрчлөлт зөвхөн энэ төхөөрөмжид хадгалагдана.',
+                ),
+          child: shared
+              ? badge(t('3D map · Server', '3D зураглал · Сервер'), teal)
+              : badge(
+                  t('3D map · This device', '3D зураглал · Энэ төхөөрөмж'),
+                  indigo,
+                ),
+        ),
+      ],
+    );
+  }
+
   List<Item> results() =>
       w.items
           .where(
@@ -2456,6 +2530,7 @@ class _LocationExplorerState extends State<_LocationExplorer> {
         shelfOnly = false;
       }
       final all = shelves;
+      final canEditMap = shelvesReady && choices.isNotEmpty;
       final plan = sites.layout(w.branch, w.book, warehouse);
       final filtered = results();
       final quantity = <String, int>{};
@@ -2487,7 +2562,7 @@ class _LocationExplorerState extends State<_LocationExplorer> {
             child: primary(
               t('Add shelf', 'Тавиур нэмэх'),
               Icons.add_rounded,
-              addShelf,
+              shelvesReady ? addShelf : null,
             ),
           ),
         ],
@@ -2711,7 +2786,9 @@ class _LocationExplorerState extends State<_LocationExplorer> {
                     ),
                     TextButton.icon(
                       key: const ValueKey('edit-walls'),
-                      onPressed: () => editPlan(walls: true),
+                      onPressed: canEditMap
+                          ? () => editPlan(walls: true)
+                          : null,
                       style: TextButton.styleFrom(
                         padding: const EdgeInsets.symmetric(horizontal: 6),
                       ),
@@ -2720,7 +2797,7 @@ class _LocationExplorerState extends State<_LocationExplorer> {
                     ),
                     TextButton.icon(
                       key: const ValueKey('edit-layout'),
-                      onPressed: editPlan,
+                      onPressed: canEditMap ? editPlan : null,
                       style: TextButton.styleFrom(
                         padding: const EdgeInsets.symmetric(horizontal: 6),
                       ),
@@ -2749,16 +2826,24 @@ class _LocationExplorerState extends State<_LocationExplorer> {
                               size: 52,
                             ),
                             gap(12),
-                            label(
-                              t('No shelves yet', 'Тавиур байхгүй'),
-                              weight: FontWeight.w700,
-                            ),
-                            TextButton(
-                              onPressed: addShelf,
-                              child: Text(
-                                t('Add first shelf', 'Эхний тавиур нэмэх'),
+                            if (shelvesReady) ...[
+                              label(
+                                t('No shelves yet', 'Тавиур байхгүй'),
+                                weight: FontWeight.w700,
                               ),
-                            ),
+                              TextButton(
+                                onPressed: addShelf,
+                                child: Text(
+                                  t('Add first shelf', 'Эхний тавиур нэмэх'),
+                                ),
+                              ),
+                            ] else if (!w.onlineBusy)
+                              TextButton(
+                                onPressed: () => w.refreshOnline(),
+                                child: Text(
+                                  t('Reload shelves', 'Тавиурыг дахин ачаалах'),
+                                ),
+                              ),
                           ],
                         ),
                       )
@@ -2993,7 +3078,12 @@ class _LocationExplorerState extends State<_LocationExplorer> {
               size: 13,
             ),
           ],
-          gap(14),
+          gap(10),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: storageStatus(source, version),
+          ),
+          gap(12),
           if (compact) ...[
             map,
             gap(14),

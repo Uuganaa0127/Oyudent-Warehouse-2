@@ -25,15 +25,17 @@ extension _Pagination on WarehouseApi {
     var uri = _uri(path, branch: branch, query: query);
     final params = {...uri.queryParameters};
     int? priorCount;
+    var zeroBased = false;
     Future<List<WarehouseApiRow>?> collect({bool restart = false}) async {
       final all = <WarehouseApiRow>[];
       final seen = <String>{};
       int? total, last;
       var allScoped = true;
       for (var current = 1; current <= 10000; current++) {
+        final requested = zeroBased ? current - 1 : current;
         final target = current == 1 && !restart
             ? uri
-            : uri.replace(queryParameters: {...params, 'page': '$current'});
+            : uri.replace(queryParameters: {...params, 'page': '$requested'});
         var data = await _request(
           http.Request('GET', target),
           seconds: path.startsWith('/warehouse/counts') ? 60 : 30,
@@ -51,12 +53,15 @@ extension _Pagination on WarehouseApi {
           params.remove('branch_id');
           data = await _request(http.Request('GET', uri));
         }
-        final page = _ListPage(
+        final page = WarehouseListPage(
           data,
-          branch,
-          this,
+          branch: branch,
+          api: this,
           strictReceipt: strictReceipt,
         );
+        // A capped Go result starts at page 0. A one-based restart would
+        // discard the first set of lots when opening a large receipt.
+        if (!restart && current == 1 && page.number == 0) zeroBased = true;
         allScoped &= page.scoped;
         final rows = _rows(page.rows);
         // Some unpaginated responses send a zeroed pager with real rows.
@@ -80,7 +85,7 @@ extension _Pagination on WarehouseApi {
         total ??= count ?? (restart && end == null ? priorCount : null);
         if (!restart) priorCount = total;
         last ??= end;
-        if ((!unpaged && page.number != null && page.number != current) ||
+        if ((!unpaged && page.number != null && page.number != requested) ||
             (count != null && count != total) ||
             (end != null && end != last)) {
           return null;
@@ -155,7 +160,7 @@ extension _Pagination on WarehouseApi {
     final first = await collect();
     if (first != null) return first;
     // The service can cap a no_paginate response. Restart in paginated mode
-    // from page 1, without retaining any rows from the incomplete first pass.
+    // from its first page, without retaining rows from the incomplete pass.
     if (path.endsWith('/list') && params.remove('no_paginate') == '1') {
       final retry = await collect(restart: true);
       if (retry != null) return retry;
@@ -364,7 +369,8 @@ extension _Pagination on WarehouseApi {
             'location_id': l.isEmpty ? null : l,
             'qty': row['qty'] ?? row['quantity'],
           },
-          if (key == 'history') 'movement_id': row['movement_id'] ?? row['id'],
+          if (key == 'history')
+            'movement_id': row['movement_id'] ?? row['movementId'] ?? row['id'],
           if (key != 'locations') ...{
             'stock_id': row['stock_id'] ?? row['stockId'] ?? row['stockID'],
             'product':
@@ -380,17 +386,19 @@ extension _Pagination on WarehouseApi {
 
     return {
       'warehouses': warehouses,
-      for (final key in records.keys) key: scoped(key).toList(),
+      for (final key in records.keys)
+        if (key == 'rows' || data[key] is List) key: scoped(key).toList(),
     };
   }
 }
 
-/// The admin service exposes both a flat data list and nested list responses.
-class _ListPage {
-  _ListPage(
-    WarehouseApiRow body,
+/// Shared pagination metadata for invoice history, receipt lines and stock.
+/// The history reader validates [sections] against its own branch directory.
+class WarehouseListPage {
+  WarehouseListPage(
+    WarehouseApiRow body, {
     String? branch,
-    WarehouseApi api, {
+    WarehouseApi? api,
     String? strictReceipt,
   }) {
     Object? value = body;
@@ -404,9 +412,15 @@ class _ListPage {
         (source['paginate'], true),
         (source['paginator'], true),
         (source['page_info'] ?? source['pageInfo'], true),
-        if (meta is Map) (meta['pagination'], true),
+        if (meta is Map) ...[
+          (meta['pagination'], true),
+          (meta['paginate'], true),
+          (meta['paginator'], true),
+          (meta['page_info'] ?? meta['pageInfo'], true),
+        ],
       ]) {
-        if (section is! Map) continue;
+        if (section is! WarehouseApiRow) continue;
+        sections.add(section);
         if (strictReceipt != null) {
           final ids = receiptLinks(section);
           if (incompleteReceipt(section) ||
@@ -416,7 +430,7 @@ class _ListPage {
           receiptScoped |= ids.isNotEmpty;
         }
         if (branch != null) {
-          if (!api._matches(section, branch)) throw _wrongBranch;
+          if (api == null || !api._matches(section, branch)) throw _wrongBranch;
           scoped |= api._matches(section, branch, allowUnscoped: false);
         }
         int? integer(Object? raw) => int.tryParse('$raw');
@@ -445,12 +459,7 @@ class _ListPage {
               section['page_size'] ??
               section['pageSize'] ??
               section['limit'] ??
-              (pagination ||
-                      (section['items'] is List &&
-                          section.containsKey('total_pages') &&
-                          current != null)
-                  ? section['size']
-                  : null),
+              (pagination || current != null ? section['size'] : null),
         );
         total ??= integer(
           section['total_rows'] ??
@@ -500,6 +509,7 @@ class _ListPage {
     if (value is List) rows = value;
   }
 
+  final sections = <WarehouseApiRow>[];
   List<dynamic>? rows;
   int? number, total, last;
   bool more = false, scoped = false, receiptScoped = false;

@@ -1,6 +1,26 @@
-# Oyudent Warehouse 0.4.9
+# Oyudent Warehouse 0.4.12
 
 One Flutter application serves Oyudent and Centech. Login, inventory, product registration, Add with AI, receipts, transfers, stock counts, reference data and warehouse maps share the same screens.
+
+## Changes in 0.4.12
+
+- Signed-in Activity shows receipt invoices, transfer orders and recent shelf history for the selected branch. Open a document to see its lines. Open a shelf record to see the movement, lot or count. Search by invoice number, product, barcode, REF, lot or shelf. Search uses the details loaded so far.
+- The server limits recent shelf history. A warning appears when a source is missing. Use Stock count → Count history for complete count reports and approvals. A shelf move can remain visible even after the lot sells out.
+- The signed-in chart counts dated receipt invoices and transfer orders separately. A transfer can also have a receiving invoice. The chart counts documents, so do not add the two series to calculate stock. Use Inventory for balances. Demo mode keeps its local quantity chart.
+
+## Changes in 0.4.11
+
+- The branch selector uses blue for Oyudent and teal for Centech. The dashboard and shelf map use a lighter blue background. Selected shelves remain amber.
+- In Warehouses, check the labels below the search box to see where shelf codes and the 3D map are stored. On servers without shared layout editing, refreshing the shelf list keeps your saved local map.
+- If the branch shelf list fails to load, use Reload shelves before editing. Submitting a custom code immediately after typing now uses the latest value.
+
+## Changes in 0.4.10
+
+- In Register product, enter the name and select the brand and category. Use Auto beside REF or barcode to fill the current variant. In a connected branch the server generates the barcode. The form no longer asks for a product code.
+- Open a label and choose Code 128 or QR code. Select the variant code or the lot when available, then preview and print.
+- Receipt summaries show the invoice number and date. Brand search and filtering still work. If the server accepted a receipt but the history has not caught up, refresh Receipts before posting again. An incomplete list can temporarily include previously loaded records for the same branch and session.
+- In Stock count, open a lot and select its new shelf before submitting for approval. Review the old and new locations. Approval applies the new placement.
+- In Transfers, open a demo transfer or a returned POS order in the sending branch. Select Edit transfer to correct the invoice number, date, quantities and prices. Review both branches and the total before confirming.
 
 ## Run in VS Code
 
@@ -73,12 +93,13 @@ Closing the editor keeps unfinished changes on this device. Discard edits clears
 - Select New incoming invoice. Enter a number, choose a brand from the searchable list, select products and variants and enter expected quantities. You can also import invoice text or a file. Save incoming keeps the record in the selected branch. The overview shows the expected products. You can also choose Save as incoming from a new receipt.
 - Open Edit & receive on arrival. Check actual quantities, lot, shelf, expiry and cost. Use Save changes to keep waiting, or Confirm receipt to update inventory once and move the invoice to Receipts. Closing the editor keeps unfinished changes on this device. Cancelling a pending invoice leaves stock unchanged.
 - Enter cost and prices in MNT. The VAT calculation uses 10%. The receiving form maps each lot to its registered warehouse and shelf IDs. In the event of an unconfirmed save, refresh the server records and check for duplicates before submitting again.
-- Transfers lists the invoices between Oyudent and Centech. Create real transfers in POS. You can try a transfer cart in the demo.
+- Transfers lists the invoices between Oyudent and Centech. Create live transfers in POS. Delivered transfers and linked receiving invoices remain read-only.
 - Add warehouse and Add shelf send the new names and addresses to the server. Warehouse 1.7.3 has no remote shelf deletion endpoint. Deletion is available in the demo.
 - In Warehouses add a warehouse with an optional address, select it and add shelves. Rotate, zoom or tap a shelf. Search for any product, shelf or lot, then select a result to locate it. All products lists the local catalog including zero balances. Inventory shows branch lots and shelves.
 - In Warehouses open Edit layout. Add a shelf, move it by dragging or swap two positions. Set floor and shelf dimensions in centimetres, choose the level count, and use Add wall, Remove wall, Clear walls or Undo. The 3D preview updates with the floor plan. Save layout to apply the changes.
-- Enter a number for a new rack and choose 1 to 8 levels. C-1-1 is Centech, shelf 1, bottom level. O-1-2 is Oyudent, shelf 1, second level. Each numbered level appears in the receiving and counting lists. Older and custom shelf codes remain valid.
-- The 3D drawing, wall geometry and display positions stay on your device. The server supplies the registered shelf codes and balances. Reference data uses the server’s supported groups. Weight comes from the variants.
+- Enter a number for a new rack and choose 1 to 8 columns, numbered from the left. C-1-1 is Centech, shelf 1, first column. O-1-2 is Oyudent, shelf 1, second column. Each column appears in the receiving and counting lists. Older and custom shelf codes remain valid.
+- When a warehouse supplies an integer `layout_version`, Save layout sends the 3D drawing, walls and rack positions to the branch server. Otherwise the saved drawing stays on this device for that account, branch and warehouse. Moving a rack on the map changes the drawing only. To move stock, open a lot in Inventory and use Move stock.
+- Reference data uses the server’s supported groups. Weight comes from the variants.
 
 ## Product search and translation
 

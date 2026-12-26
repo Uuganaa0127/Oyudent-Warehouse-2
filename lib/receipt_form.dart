@@ -277,6 +277,21 @@ class _ReceiptFormState extends State<_ReceiptForm> {
       );
       return false;
     }
+    if (w.connected &&
+        w._awaitingReceipts.keys.any(
+          (key) =>
+              key.$1 == w.branchIds[w.branch] &&
+              key.$2.toLowerCase() == number.text.trim().toLowerCase() &&
+              sameBrand(key.$3, receiptSupplier),
+        )) {
+      setState(
+        () => error = t(
+          'The server accepted this receipt. Refresh Receipts before submitting again.',
+          'Сервер энэ орлогыг хүлээн авсан. Дахин илгээхээс өмнө орлогын жагсаалтыг шинэчилнэ үү.',
+        ),
+      );
+      return false;
+    }
     final message = w.receiptProblem(
       number.text,
       receiptSupplier,
@@ -347,11 +362,19 @@ class _ReceiptFormState extends State<_ReceiptForm> {
       if (connected) {
         setState(() => busy = true);
         try {
-          await _savingOnline(
+          final user = w.session;
+          final site = w.branchIds[w.branch];
+          final savedId = await _savingOnline(
             context,
             w,
             (source) => ConnectedActions(source).receive(next, inv),
           );
+          if (site == null ||
+              user != w.session ||
+              site != w.branchIds[w.branch]) {
+            return;
+          }
+          w._awaitingReceipts[(site, inv.number, inv.supplier)] = savedId;
         } on InvoiceSignInExpired {
           w.signOut();
           return;

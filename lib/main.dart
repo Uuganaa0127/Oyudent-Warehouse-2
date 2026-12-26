@@ -23,6 +23,7 @@ import 'catalog_options.dart';
 import 'invoices.dart';
 import 'receipt_revision.dart';
 import 'local_receipt_edit.dart';
+import 'transfer_revision.dart';
 import 'login_api.dart';
 
 import 'package:crypto/crypto.dart' show sha256;
@@ -53,6 +54,7 @@ part 'brand_filter.dart';
 part 'shell.dart';
 part 'overview.dart';
 part 'inventory.dart';
+part 'server_activity.dart';
 part 'operations.dart';
 part 'catalog_form.dart';
 part 'catalog_picker.dart';
@@ -74,7 +76,7 @@ part 'brand_learning.dart';
 part 'local_drafts.dart';
 part 'references.dart';
 
-const demoVersion = '0.4.9';
+const demoVersion = '0.4.12';
 const vatPercent = 10;
 int withVat(int net) => (net * (100 + vatPercent) + 50) ~/ 100;
 int withoutVat(int gross) =>
@@ -324,6 +326,15 @@ class Workspace extends ChangeNotifier {
     }
   }
 
+  // POST confirmation and appearance in the admin list are separate events.
+  // Keep acknowledgments in this account's session only. Never synthesize
+  // stock, an editable receipt or a second POST to fill a delayed read.
+  final _awaitingReceipts = <(String, String, String), String>{};
+  List<String> get awaitingReceiptNumbers => [
+    for (final key in _awaitingReceipts.keys)
+      if (key.$1 == branchIds[branch]) key.$2,
+  ];
+
   Future<void> refreshInvoices() async {
     final user = session;
     if (user == null) return;
@@ -338,9 +349,40 @@ class Workspace extends ChangeNotifier {
         token: user.token,
         branchIds: Map.of(branchIds),
         catalogs: {branch: book},
+        previousReceipts: invoices.incoming(branch),
         client: apiClient,
       );
-      if (request == _invoiceRequest) invoices = result;
+      if (request != _invoiceRequest) return;
+      invoices = result;
+      final site = branchIds[branch];
+      if (site == null) return;
+      if (result.receiptsIncomplete(site)) {
+        final code = result.receiptHttpError(site);
+        final httpText = code == null ? '' : ' (HTTP $code)';
+        invoiceError = t(
+          'Receipt history is incomplete$httpText. Refresh before posting again.',
+          'Орлогын түүх дутуу байна$httpText. Дахин бүртгэхээс өмнө шинэчилнэ үү.',
+        );
+      }
+      if (_awaitingReceipts.isNotEmpty && !result.receiptsIncomplete(site)) {
+        final received = result.incoming(branch);
+        _awaitingReceipts.removeWhere(
+          (key, id) =>
+              key.$1 == site &&
+              received.any(
+                (doc) =>
+                    doc.branchId == site &&
+                    (id.isNotEmpty
+                        ? doc.remoteId == id
+                        : doc.number.trim().toLowerCase() ==
+                                  key.$2.toLowerCase() &&
+                              (sameBrand(doc.supplier, key.$3) ||
+                                  doc.lines.any(
+                                    (l) => sameBrand(l.brand, key.$3),
+                                  ))),
+              ),
+        );
+      }
     } on InvoiceSignInExpired {
       if (request == _invoiceRequest) signOut();
     } catch (_) {
@@ -359,6 +401,7 @@ class Workspace extends ChangeNotifier {
   }
 
   void signOut() {
+    _awaitingReceipts.clear();
     unawaited(flushDrafts());
     ++_generation;
     ++_invoiceRequest;

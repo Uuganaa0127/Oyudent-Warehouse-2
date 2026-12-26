@@ -1,14 +1,14 @@
 part of 'main.dart';
 
-const ink = Color(0xff19233C),
-    muted = Color(0xff64728c),
-    line = Color(0xffe3e7f0),
-    paper = Color(0xfff6f8fc),
-    indigo = Color(0xff554bdb),
-    soft = Color(0xffeeedff),
-    teal = Color(0xff008978),
-    amber = Color(0xffb55b08),
-    red = Color(0xffc43f55),
+const ink = Color(0xff162941),
+    muted = Color(0xff586c82),
+    line = Color(0xffdce5ee),
+    paper = Color(0xfff4f8fc),
+    indigo = Color(0xff315dc7),
+    soft = Color(0xffe8f0ff),
+    teal = Color(0xff007668),
+    amber = Color(0xff9f520a),
+    red = Color(0xffb3344d),
     white = Colors.white;
 final nf = NumberFormat('#,##0', 'en_US');
 String cash(int n) => '${nf.format(n)} MNT';
@@ -226,7 +226,7 @@ Widget tileIcon(IconData icon, Color color, {double size = 38}) => Container(
 Widget primary(
   String text,
   IconData icon,
-  VoidCallback tap, {
+  VoidCallback? tap, {
   bool secondary = false,
 }) {
   final content = Row(
@@ -293,7 +293,7 @@ class _Mark extends CustomPainter {
       Offset(18.5, 24),
       Offset(18.5, 35),
       Offset(6, 28),
-    ], const Color(0xffc4c5ff));
+    ], const Color(0xffb9d6ff));
     face(const [
       Offset(34, 17),
       Offset(21.5, 24),

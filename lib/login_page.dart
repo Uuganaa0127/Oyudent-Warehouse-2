@@ -288,8 +288,8 @@ class _SignInState extends State<_SignIn> {
                                           decoration: const BoxDecoration(
                                             gradient: LinearGradient(
                                               colors: [
-                                                Color(0xfff1f1ff),
-                                                Color(0xffe1e6ff),
+                                                Color(0xffeff5ff),
+                                                Color(0xffd9eeef),
                                               ],
                                               begin: Alignment.topLeft,
                                               end: Alignment.bottomRight,

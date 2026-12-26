@@ -227,7 +227,7 @@ extension _Operations on _HomeState {
                     key: const ValueKey('print-lot-label'),
                     onPressed: () => showBarcodeLabel(c, w, i.spec, item: i),
                     icon: const Icon(Icons.print_outlined, size: 17),
-                    label: Text(t('Barcode label', 'Баркод хэвлэх')),
+                    label: Text(t('Barcode / QR label', 'Баркод / QR хэвлэх')),
                   ),
                 ],
               ),
@@ -306,6 +306,7 @@ extension _Operations on _HomeState {
                 size: 15,
                 weight: FontWeight.w700,
               ),
+              if (w.connected) lotActivity(i),
               for (final m in w.log.where((m) => m.itemId == i.id).take(4))
                 Padding(
                   padding: const EdgeInsets.only(top: 12),

@@ -342,6 +342,13 @@ class _StockCountState extends State<StockCountPage> {
 
   String stamp(DateTime d) => DateFormat('yyyy-MM-dd  HH:mm').format(d);
 
+  String shelfLabel(String value) =>
+      value.isEmpty ? t('Unassigned', 'Оноогоогүй') : value;
+
+  String shelfChange(CountEntry entry) => entry.shelfChanged
+      ? '${shelfLabel(entry.previousShelf)} → ${entry.shelf}'
+      : shelfLabel(entry.shelf);
+
   Widget countLine(CountEntry e, {bool editable = false}) {
     final info = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -349,7 +356,7 @@ class _StockCountState extends State<StockCountPage> {
         label(e.name, weight: FontWeight.w700, lines: 2),
         gap(4),
         Text(
-          [e.ref, e.shelf, 'LOT ${e.lot}', date(e.expiry)].join('  ·  '),
+          [e.ref, shelfChange(e), 'LOT ${e.lot}', date(e.expiry)].join('  ·  '),
           style: txt(12, FontWeight.w500, muted),
         ),
         gap(4),
@@ -507,7 +514,7 @@ class _StockCountState extends State<StockCountPage> {
     final unfinished = w.drafts.entries
         .where((e) => e.key.startsWith('count:${w.branch.name}:'))
         .toList();
-    final diff = lines.where((e) => e.delta != 0).length;
+    final diff = lines.where((e) => e.delta != 0 || e.shelfChanged).length;
     final title = request == null
         ? t('Draft count', 'Тооллогын ноорог')
         : '${request.id}  ·  ${t("Awaiting approval", "Зөвшөөрөл хүлээж байна")}';
@@ -680,6 +687,11 @@ class _StockCountState extends State<StockCountPage> {
     _CountFilter.unplaced => t('No shelf yet', 'Тавиургүй'),
   };
   String warehouse(Item i) {
+    final source = w.remote;
+    if (w.connected && source != null) {
+      final warehouseId = source.warehouseIdForItem(i);
+      if (warehouseId.isNotEmpty) return source.warehouseLabel(warehouseId);
+    }
     final name = w.locations.warehouseFor(w.branch, i.shelf);
     return name == Locations.main
         ? t('Main warehouse', 'Үндсэн агуулах')
@@ -730,7 +742,7 @@ class _StockCountState extends State<StockCountPage> {
       }
       final list = items.where((i) {
         if (!contains(
-          '$common ${i.shelf} ${i.lot} ${date(i.expiry)} ${warehouse(i)}',
+          '$common ${i.shelf} ${current[i.id]?.shelf ?? ''} ${i.lot} ${date(i.expiry)} ${warehouse(i)}',
         )) {
           return false;
         }
@@ -739,7 +751,8 @@ class _StockCountState extends State<StockCountPage> {
           _CountFilter.all => true,
           _CountFilter.unchecked => !current.containsKey(i.id),
           _CountFilter.variance =>
-            (current[i.id]?.delta ?? last?.delta ?? 0) != 0,
+            (current[i.id]?.delta ?? last?.delta ?? 0) != 0 ||
+                current[i.id]?.shelfChanged == true,
           _CountFilter.unplaced => w.connected && i.shelf.isEmpty,
         };
       }).toList();
@@ -1012,7 +1025,7 @@ class _StockCountState extends State<StockCountPage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         label(
-          '${warehouse(i)}  ·  ${i.shelf}',
+          '${warehouse(i)}  ·  ${staged == null ? shelfLabel(i.shelf) : shelfChange(staged)}',
           weight: FontWeight.w700,
           lines: 2,
           size: 13,
@@ -1479,6 +1492,8 @@ class _CountDialogState extends State<_CountDialog> {
   String t(String en, String mn) => w.t(en, mn);
   Item? get item => widget.item;
   late final int recorded, previousMinimum, movements;
+  late final String? previousShelf, previousLocationId;
+  late final List<CatalogOption> shelfOptions;
   bool get fresh => item == null;
   late final String generated = w.book.nextLot(w.counts.reservedLots);
   late final String formKey;
@@ -1501,18 +1516,44 @@ class _CountDialogState extends State<_CountDialog> {
         'count:${branch.name}:${entry?.id ?? item?.id ?? "new-${widget.spec.id}"}';
     recorded = item?.qty ?? 0;
     previousMinimum = item?.minimum ?? 0;
+    previousShelf = item?.shelf;
+    final source = w.connected ? w.remote : null;
+    previousLocationId = item == null ? null : source?.locationIdForItem(item!);
+    shelfOptions = [
+      if (previousShelf == '')
+        const CatalogOption('', en: 'Unassigned', mn: 'Оноогоогүй'),
+      for (final s in w.shelves)
+        if (!w.connected ||
+            s == previousShelf ||
+            (source != null &&
+                item != null &&
+                _countShelfAllowed(source, item!, s)))
+          CatalogOption(s, aliases: w.locations.warehouseFor(branch, s)),
+    ];
     movements = item == null
         ? 0
         : w.log.where((m) => m.itemId == item!.id).length;
     final data = w.drafts[formKey];
+    final savedShelf = data?['shelf'] ?? entry?.shelf ?? previousShelf ?? '';
+    final savedSource = data == null
+        ? entry?.previousLocationId
+        : data['previousLocationId'];
+    final savedDestination = data == null
+        ? entry?.destinationLocationId
+        : data['destinationLocationId'];
     final changed =
         !fresh &&
-        ((entry != null &&
+        ((savedSource != null && savedSource != previousLocationId) ||
+            (savedDestination != null &&
+                savedDestination != source?.locationId(savedShelf)) ||
+            (entry != null &&
                 (recorded != entry.before ||
+                    previousShelf != entry.previousShelf ||
                     movements != entry.movements ||
                     previousMinimum != entry.previousMinimum)) ||
             (data != null &&
                 (data['before'] != recorded ||
+                    (data['previousShelf'] ?? data['shelf']) != previousShelf ||
                     data['movements'] != movements ||
                     data['previousMinimum'] != previousMinimum)));
     minimum = TextEditingController(
@@ -1523,7 +1564,7 @@ class _CountDialogState extends State<_CountDialog> {
                 item?.minimum.toString() ??
                 '',
     );
-    shelf = data?['shelf'] ?? entry?.shelf ?? item?.shelf ?? '';
+    shelf = changed ? previousShelf! : savedShelf;
     lot.text = data?['lot'] ?? entry?.lot ?? '';
     expiry.text =
         data?['expiry'] ?? (entry?.expiry == null ? '' : date(entry!.expiry));
@@ -1555,6 +1596,9 @@ class _CountDialogState extends State<_CountDialog> {
       'entry': widget.entry?.id,
       'minimum': minimum.text,
       'shelf': shelf,
+      'previousShelf': previousShelf,
+      'previousLocationId': previousLocationId,
+      'destinationLocationId': w.remote?.locationId(shelf),
       'lot': lot.text,
       'expiry': expiry.text,
       'cost': unitCost.text,
@@ -1667,6 +1711,9 @@ class _CountDialogState extends State<_CountDialog> {
         ].where((v) => v.isNotEmpty).join(' · '),
         ref: widget.spec.ref,
         shelf: shelf,
+        previousShelf: previousShelf,
+        previousLocationId: previousLocationId,
+        destinationLocationId: w.remote?.locationId(shelf),
         lot: item?.lot ?? lotCode,
         expiry: day,
         price: cost,
@@ -1788,29 +1835,43 @@ class _CountDialogState extends State<_CountDialog> {
             lines: 3,
           ),
           gap(15),
-          if (fresh) ...[
-            _CatalogPicker(
-              key: const ValueKey('count-shelf'),
-              id: 'count-shelf',
-              title: t('Shelf', 'Тавиур'),
-              hint: t('Choose a shelf', 'Тавиур сонгох'),
-              options: [
-                for (final s in w.shelves)
-                  CatalogOption(
-                    s,
-                    aliases: w.locations.warehouseFor(branch, s),
-                  ),
-              ],
-              value: shelf,
-              allowCustom: false,
-              mn: w.mn,
-              onChoose: (s) => setState(() {
-                shelf = s;
-                remember();
-                error = null;
-              }),
+          _CatalogPicker(
+            key: const ValueKey('count-shelf'),
+            id: 'count-shelf',
+            title: t('Shelf', 'Тавиур'),
+            hint: t('Choose a shelf', 'Тавиур сонгох'),
+            options: shelfOptions,
+            value: shelf,
+            allowCustom: false,
+            mn: w.mn,
+            onChoose: (s) => setState(() {
+              shelf = s;
+              remember();
+              error = null;
+            }),
+          ),
+          if (!fresh && previousShelf != shelf) ...[
+            gap(6),
+            Text(
+              t(
+                'After approval, the counted quantity will be assigned to $shelf.',
+                'Баталсны дараа тоолсон үлдэгдлийг $shelf тавиурт онооно.',
+              ),
+              style: txt(13, FontWeight.w600, indigo),
             ),
-            gap(15),
+          ] else if (w.connected &&
+              !shelfOptions.any((s) => s.value != previousShelf)) ...[
+            gap(6),
+            Text(
+              t(
+                'No other shelf is available in this warehouse. Check Warehouses and refresh.',
+                'Уг агуулахад өөр тавиур алга. Агуулах цэсийг шалгаад шинэчилнэ үү.',
+              ),
+              style: txt(13, FontWeight.w400, muted),
+            ),
+          ],
+          gap(15),
+          if (fresh) ...[
             group(
               field(
                 'count-lot',
@@ -1852,7 +1913,7 @@ class _CountDialogState extends State<_CountDialog> {
           ] else ...[
             Text(
               [
-                t('Shelf $shelf', 'Тавиур $shelf'),
+                '${t("Current shelf", "Одоогийн тавиур")} ${previousShelf!.isEmpty ? t("Unassigned", "Оноогоогүй") : previousShelf!}',
                 'LOT ${item!.lot.isEmpty ? "—" : item!.lot}',
                 '${t("Expiry", "Дуусах хугацаа")} ${date(item!.expiry)}',
               ].join('  ·  '),

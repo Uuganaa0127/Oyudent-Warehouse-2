@@ -72,6 +72,8 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
   }
 
   ActionType? historyFilter;
+  _ActivityKind activityFilter = _ActivityKind.all;
+  int activityLimit = 30;
   final search = TextEditingController();
   final focus = FocusNode();
   final historySearch = TextEditingController();
@@ -106,6 +108,8 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
       catalogBrand = '';
       filter = f;
       historyFilter = null;
+      activityFilter = _ActivityKind.all;
+      activityLimit = 30;
       search.clear();
       historySearch.clear();
     });
@@ -477,6 +481,7 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
         ? w.selectedBranch?.label ?? t('Select branch', 'Салбар сонгох')
         : w.branchName;
     final compact = MediaQuery.sizeOf(context).width < 600;
+    final accent = w.branch == Branch.centech ? teal : indigo;
     return PopupMenuButton<String>(
       tooltip: t('Switch branch', 'Салбар солих'),
       position: PopupMenuPosition.under,
@@ -497,14 +502,14 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
               children: [
                 Icon(
                   Icons.warehouse_outlined,
-                  color: id == selectedId ? indigo : muted,
+                  color: id == selectedId ? accent : muted,
                   size: 19,
                 ),
                 gap(10),
                 Expanded(child: Text(name, style: txt(13, FontWeight.w600))),
                 if (id == selectedId) ...[
                   gap(8),
-                  const Icon(Icons.check_rounded, color: indigo, size: 18),
+                  Icon(Icons.check_rounded, color: accent, size: 18),
                 ],
               ],
             ),
@@ -519,24 +524,26 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
         ),
         padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 12),
         decoration: BoxDecoration(
-          border: Border.all(color: line),
+          color: accent.withValues(alpha: .07),
+          border: Border.all(color: accent.withValues(alpha: .24)),
           borderRadius: radius(10),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.warehouse_outlined, size: 19, color: indigo),
+            Icon(Icons.warehouse_outlined, size: 19, color: accent),
             gap(7),
             Flexible(
               child: label(
                 caption,
+                color: accent,
                 weight: FontWeight.w700,
                 lines: 1,
                 size: compact ? 13 : 14,
               ),
             ),
             gap(6),
-            const Icon(Icons.expand_more_rounded, size: 17, color: muted),
+            Icon(Icons.expand_more_rounded, size: 17, color: accent),
           ],
         ),
       ),
@@ -684,7 +691,7 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
       final page = switch (section) {
         _Page.overview => overview(inside),
         _Page.inventory => inventory(inside),
-        _Page.history => activity(inside),
+        _Page.history => w.connected ? serverActivity() : activity(inside),
         _Page.incoming => _IncomingPage(
           w,
           key: ValueKey((w.branch, w.branchIds[w.branch])),

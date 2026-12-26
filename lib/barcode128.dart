@@ -1,6 +1,14 @@
 import 'dart:convert';
 import 'dart:math' as math;
 
+part 'qr_label.dart';
+
+sealed class LabelSymbol {
+  String get value;
+  int get modules;
+  String get svg;
+}
+
 /// Code 128 symbol widths, alternating bar and space, starting with a bar.
 /// Numbers 103-105 select the initial character set. 106 is the stop symbol.
 const _symbols = [
@@ -114,7 +122,7 @@ const _symbols = [
 ];
 
 /// One physical pattern drives both the Flutter preview and vector printing.
-class Barcode128 {
+class Barcode128 implements LabelSymbol {
   Barcode128(this.value) {
     if (!supports(value)) {
       throw const FormatException('Expected printable ASCII.');
@@ -147,10 +155,13 @@ class Barcode128 {
   static const quietZone = 12;
   static bool supports(String value) =>
       value.isNotEmpty && value.codeUnits.every((c) => c >= 32 && c <= 126);
+  @override
   final String value;
   final bars = <(int, int)>[];
+  @override
   late final int modules;
 
+  @override
   String get svg {
     final path = bars.map((b) => 'M${b.$1} 0h${b.$2}v50h-${b.$2}z').join();
     return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 $modules 50" preserveAspectRatio="none" role="img" aria-label="Code 128">'
@@ -158,15 +169,19 @@ class Barcode128 {
   }
 }
 
-String labelFileName(String code, {required bool lot}) {
+String labelFileName(String code, {required bool lot, bool qr = false}) {
   final safe = code.replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '-');
-  return 'Oyudent-${lot ? 'LOT' : 'Barcode'}-${safe.substring(0, math.min(65, safe.length))}.html';
+  return 'Oyudent-${qr ? 'QR-' : ''}${lot
+      ? 'LOT'
+      : qr
+      ? 'Variant'
+      : 'Barcode'}-${safe.substring(0, math.min(65, safe.length))}.html';
 }
 
 /// Self-contained print document. Product data is only rendered as escaped
 /// text. Printing always requires a user action in the local browser.
 String barcodeDocument({
-  required Barcode128 symbol,
+  required LabelSymbol symbol,
   required String product,
   required String variant,
   required String ref,
@@ -177,7 +192,16 @@ String barcodeDocument({
   final escape = const HtmlEscape().convert;
   final code = escape(symbol.value);
   final width = math.max(58, (symbol.modules * .31).ceil() + 6);
-  final kind = lot ? (mn ? 'Цуврал' : 'LOT') : (mn ? 'Баркод' : 'Barcode');
+  final qr = symbol is QrLabel;
+  final kind = lot
+      ? (mn ? 'Цуврал' : 'LOT')
+      : qr
+      ? 'QR'
+      : (mn ? 'Баркод' : 'Barcode');
+  final size = math.max(20, (symbol.modules * .5).ceil());
+  final dimensions = qr
+      ? 'width:${size}mm;max-width:100%;height:auto'
+      : 'width:100%;height:15mm';
   final print = mn ? 'Хэвлэх / PDF хадгалах' : 'Print / Save PDF';
   return '''<!DOCTYPE html>
 <html lang="${mn ? 'mn' : 'en'}"><head><meta charset="utf-8">
@@ -190,7 +214,7 @@ button{border:none;background:#5148d5;border-radius:10px;color:white;padding:14p
 article{background:white;padding:2mm;break-inside:avoid;color:black;text-align:center;line-height:1.2;overflow-wrap:anywhere}
 header{display:flex;justify-content:space-between;gap:1mm;font-weight:bold;font-size:8pt}
 h1{font-size:10pt;margin:1.6mm 0 .8mm}p{font-size:8pt;margin:.7mm 0}
-svg{display:block;width:100%;height:15mm;margin:1.8mm auto .8mm}
+svg{display:block;$dimensions;margin:1.8mm auto .8mm}
 strong{font:600 10pt monospace;white-space:pre-wrap}
 @page{margin:2mm}
 @media print{body{background:white}main{margin:0}button{display:none}}

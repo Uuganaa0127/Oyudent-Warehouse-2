@@ -1,7 +1,8 @@
 part of 'main.dart';
 
 /// POS-style picking uses a single source branch. Only the opposite branch
-/// can receive the goods, and online invoices remain read-only.
+/// can receive the goods. Create live orders in POS and edit returned orders
+/// from the sending branch's invoice details.
 Future<WarehouseInvoice?> openTransfer(
   BuildContext context,
   Workspace w, {

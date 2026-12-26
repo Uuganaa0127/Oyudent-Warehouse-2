@@ -108,11 +108,11 @@ class _BrandModelControlsState extends State<BrandModelControls> {
     }
   }
 
-  static const muted = Color(0xff64728c),
-      ink = Color(0xff19233c),
-      indigo = Color(0xff554bdb),
+  static const muted = Color(0xff586c82),
+      ink = Color(0xff162941),
+      indigo = Color(0xff315dc7),
       amber = Color(0xffa35209),
-      teal = Color(0xff008978);
+      teal = Color(0xff007668);
   static const small = TextStyle(fontSize: 12, height: 1.45, color: muted);
 
   String message(Map<String, dynamic> d) {
@@ -184,7 +184,7 @@ class _BrandModelControlsState extends State<BrandModelControls> {
     final free = d?['freeMiB'], total = d?['totalMiB'];
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: const Color(0xfff6f8fc),
+        color: const Color(0xfff4f8fc),
         border: Border.all(color: const Color(0xffe3e7f0)),
         borderRadius: BorderRadius.circular(15),
       ),

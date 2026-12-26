@@ -1,5 +1,10 @@
 part of 'invoices.dart';
 
+class _InvoiceHttpError implements Exception {
+  const _InvoiceHttpError(this.status);
+  final int status;
+}
+
 // Read-only adapter for the admin API used by Oyudent-Warehouse. Branch IDs
 // belong to the authenticated account; they must never be inferred from order.
 class _InvoiceApi {
@@ -29,6 +34,9 @@ class _InvoiceApi {
   final _branches = <String, Branch>{};
   late final List<ConnectedBranch> _choices;
   final _multiple = <Branch>{};
+  final incompleteReceipts = <String>{};
+  final inactiveReceipts = <(String, String)>{};
+  final receiptHttpErrors = <String, int>{};
   bool partial = false;
 
   Future<_Row> _get(String path, Map<String, String> query) async {
@@ -46,13 +54,15 @@ class _InvoiceApi {
         .timeout(const Duration(seconds: 25));
     if (response.statusCode == 401) throw InvoiceSignInExpired();
     if (response.statusCode != 200) {
-      throw FormatException(
-        'Invoice API returned HTTP ${response.statusCode}.',
-      );
+      throw _InvoiceHttpError(response.statusCode);
     }
     final body = jsonDecode(utf8.decode(response.bodyBytes));
     if (body is List) return {'data': body};
     if (body is! _Row ||
+        body['success'] == false ||
+        (body['error'] != null &&
+            body['error'] != false &&
+            body['error'] != '') ||
         (body['status'] != null && body['status'] != 'success')) {
       throw const FormatException('Unexpected invoice API response.');
     }
@@ -71,106 +81,97 @@ class _InvoiceApi {
       if (ordered) 'sort': '-created_at,-id',
     };
     final result = <_Row>[];
-    String? previous;
+    final seen = <String>{};
     var zeroBased = false;
     var unpaged = path != '/branch/ref';
-    for (int page = 1; page <= 200;) {
-      final response = await _get(path, {
-        ...query,
-        if (unpaged)
-          'no_paginate': '1'
-        else if (path != '/branch/ref' || page > 1)
-          'page': '${zeroBased ? page - 1 : page}',
-      });
-      final data = _map(response['data']);
-      final source = <_Row>[response, data];
-      final meta = [
-        for (final r in source) ...[
-          r,
-          _map(r['meta']),
-          _map(r['pagination']),
-          _map(r['paginate']),
-          _map(_map(r['meta'])['pagination']),
-        ],
-      ];
-      final raw = [
-        for (final d in source)
-          for (final k in [
-            'data',
-            'items',
-            'rows',
-            'list',
-            'records',
-            'results',
-          ])
-            d[k],
-      ].whereType<List>().firstOrNull;
-      if (raw == null) {
-        throw const FormatException('Missing invoice result list.');
-      }
-      if (response['partial'] == true) partial = true;
-      final owner = _read(meta, 'branch_id branchId branchID');
-      if (branch != null && owner.isNotEmpty && owner != branch) {
-        throw const FormatException('Unexpected branch in invoice response.');
-      }
-      final rows = raw.whereType<_Row>().toList();
-      final last = int.tryParse(
-        _read(
-          meta,
-          'last_page lastPage total_pages totalPages page_count pageCount',
-        ),
-      );
-      final total =
-          int.tryParse(
-            _read(
-              meta,
-              'total_rows total_count totalCount total_items total_records',
-            ),
-          ) ??
-          int.tryParse(
-            _read([
-              for (final section in source) ...[
-                _map(section['pagination']),
-                _map(section['paginate']),
-                _map(_map(section['meta'])['pagination']),
-              ],
-              for (final section in meta)
-                if (section.containsKey('per_page') ||
-                    section.containsKey('page_size') ||
-                    section.containsKey('size'))
-                  section,
-            ], 'total'),
-          );
-      // Go keeps total_pages for the default size even for unpaged results.
-      if (unpaged &&
-          meta.any((m) => m.containsKey('size') && '${m['page']}' == '0')) {
-        zeroBased = true;
-      }
-      final more =
-          (last != null && page < last && !(unpaged && total == rows.length)) ||
-          (total != null && result.length + rows.length < total) ||
-          meta.any(
-            (m) =>
-                m['has_more'] == true ||
-                m['hasMore'] == true ||
-                _read([m], 'next_page_url nextPageUrl').isNotEmpty,
-          );
-      if (more && unpaged) {
+    var useDefaultFirstPage = path == '/branch/ref';
+    int? total, last;
+    // If the endpoint caps no_paginate, start again at its actual first page.
+    // Never follow a server-supplied URL with the account token.
+    for (int page = 1; page <= 10000;) {
+      final requested = zeroBased ? page - 1 : page;
+      final _Row response;
+      try {
+        response = await _get(path, {
+          ...query,
+          if (unpaged)
+            'no_paginate': '1'
+          else if (!useDefaultFirstPage || page > 1)
+            'page': '$requested',
+        });
+      } on _InvoiceHttpError catch (error) {
+        // A large unpaged response may exceed the gateway's size or time
+        // limit. Ask for the service's default first page just once.
+        if (!unpaged || !const {413, 504}.contains(error.status)) rethrow;
         unpaged = false;
+        useDefaultFirstPage = true;
         continue;
       }
-      if (more || page > 1) {
-        final fingerprint = jsonEncode(rows);
-        if (previous == fingerprint || rows.isEmpty) break;
-        previous = fingerprint;
+      final payload = WarehouseListPage(response);
+      final raw = payload.rows;
+      if (raw == null || raw.any((row) => row is! _Row)) {
+        throw const FormatException('Missing invoice result list.');
+      }
+      final owners = {
+        for (final section in payload.sections) ...[
+          for (final key in _owner.split(' ')) _text(section[key]),
+          _text(_map(section['branch'])['id']),
+        ],
+      }..remove('');
+      if (owners.length > 1 ||
+          (branch != null && owners.isNotEmpty && !owners.contains(branch))) {
+        throw const FormatException('Unexpected branch in invoice response.');
+      }
+      final owner = owners.singleOrNull;
+      final rows = raw.cast<_Row>();
+      final count = unpaged && payload.total == 0 && rows.isNotEmpty
+          ? null
+          : payload.total;
+      final pages = payload.last == 0 ? null : payload.last;
+      final truncated = payload.sections.any(incompleteReceipt);
+      if (page == 1 && payload.number == 0) zeroBased = true;
+      if (unpaged) {
+        // Go retains its default total_pages even when all rows arrived.
+        if (truncated ||
+            payload.more ||
+            (count != null && rows.length != count) ||
+            (count == null && (pages ?? 1) > 1)) {
+          total = count;
+          if (count == null) last = pages;
+          unpaged = false;
+          continue;
+        }
+      } else {
+        total ??= count;
+        last ??= pages;
+        if ((payload.number != null &&
+                payload.number != (zeroBased ? page - 1 : page)) ||
+            (count != null && count != total) ||
+            (pages != null && pages != last)) {
+          break;
+        }
+      }
+      final size = result.length + rows.length;
+      final more =
+          !unpaged &&
+          ((last != null && page < last) ||
+              (total != null && size < total) ||
+              payload.more);
+      if ((more || page > 1) && (rows.isEmpty || !seen.add(jsonEncode(rows)))) {
+        break;
       }
       for (final row in rows) {
-        result.add(owner.isEmpty ? row : {'branch_id': owner, ...row});
+        result.add(owner == null ? row : {'branch_id': owner, ...row});
       }
+      if (truncated || (total != null && size > total)) break;
       if (!more) return result;
+      if ((last != null && page >= last) || total == size) break;
       page++;
     }
     partial = true;
+    if (path == '/in-invoice/list' && branch != null) {
+      incompleteReceipts.add(branch);
+    }
     return result;
   }
 
@@ -335,8 +336,14 @@ class _InvoiceApi {
           loaded++;
         } on InvoiceSignInExpired {
           rethrow;
-        } on Exception {
+        } on Exception catch (error) {
           partial = true;
+          if (!outgoing) {
+            incompleteReceipts.add(id);
+            if (error is _InvoiceHttpError) {
+              receiptHttpErrors[id] = error.status;
+            }
+          }
           continue;
         }
         final details = <String, List<_Row>>{};
@@ -354,7 +361,10 @@ class _InvoiceApi {
         for (final doc in docs) {
           final owner = _scope(doc, outgoing: outgoing);
           if (owner != branch) {
-            if (owner == null) partial = true;
+            if (owner == null) {
+              partial = true;
+              if (!outgoing) incompleteReceipts.add(id);
+            }
             continue;
           }
           final directKey = _read(
@@ -367,10 +377,12 @@ class _InvoiceApi {
           if (key.isEmpty ||
               (!outgoing && receiptLinks(doc).any((link) => link != key))) {
             partial = true;
+            if (!outgoing) incompleteReceipts.add(id);
             continue;
           }
-          if (_inactive(doc)) {
+          if (_inactive(doc) || (!outgoing && _state(doc) == 'RETURNED')) {
             if (outgoing) blocked.add((branch, key));
+            if (!outgoing) inactiveReceipts.add((id, key));
             continue;
           }
           if (outgoing) {
@@ -397,6 +409,10 @@ class _InvoiceApi {
             catalog: catalogs[branch],
             branchId: id,
           );
+          if (receipts.containsKey((branch, key))) {
+            partial = true;
+            incompleteReceipts.add(id);
+          }
           receipts[(branch, key)] = receipt;
           if (originId.isNotEmpty && sender != null && sender != branch) {
             (linked[(sender, originId)] ??= []).add(receipt);
@@ -565,6 +581,7 @@ class _InvoiceApi {
         target,
         from,
         true,
+        branchId: _branches.entries.singleWhere((e) => e.value == from).key,
         catalog: catalogs[from],
         fallback: [for (final receipt in matches) ...receipt.lines],
       );
@@ -725,7 +742,6 @@ bool _inactive(_Row doc) => const {
   'CANCELED',
   'REJECTED',
   'VOID',
-  'RETURNED',
   'FAILED_DELIVERY',
 }.contains(_state(doc));
 

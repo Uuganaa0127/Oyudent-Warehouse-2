@@ -50,6 +50,63 @@ void main() {
     expect(() => Barcode128(''), throwsFormatException);
     expect(() => Barcode128('A\nB'), throwsFormatException);
   });
+  test('QR matrix matches version 1-M byte-mode A, mask 3', () {
+    // Independent reference vector from qrcode-terminal, one bit per module.
+    final qr = QrLabel('A');
+    expect(qr.modules, 29);
+    final rows = List.filled(21, 0);
+    for (final (x, y) in qr.dark) {
+      expect(x, inInclusiveRange(4, 24));
+      expect(y, inInclusiveRange(4, 24));
+      rows[y - 4] |= 1 << (24 - x);
+    }
+    expect(rows, [
+      0x1fd27f,
+      0x105f41,
+      0x17455d,
+      0x175b5d,
+      0x174e5d,
+      0x104b41,
+      0x1fd57f,
+      0x1b00,
+      0x16e74b,
+      0xb2bc8,
+      0x19da0d,
+      0x16827c,
+      0x13c924,
+      0x1649,
+      0x1fd328,
+      0x105836,
+      0x174df1,
+      0x175e7e,
+      0x175560,
+      0x1044a5,
+      0x1fd090,
+    ]);
+  });
+  test('QR labels support Cyrillic lots and print in a square', () {
+    const lot = 'Цуврал-012';
+    final qr = QrLabel(lot);
+    final html = barcodeDocument(
+      symbol: qr,
+      product: '<thing>',
+      variant: 'A1',
+      ref: 'REF1',
+      details: lot,
+      lot: true,
+      mn: true,
+    );
+    expect(html, contains('aria-label="QR Code"'));
+    expect(html, contains('viewBox="0 0 ${qr.modules} ${qr.modules}"'));
+    expect(html, contains('height:auto'));
+    expect(html, contains(lot));
+    expect(html, contains('&lt;thing&gt;'));
+    expect(html, contains(qr.svg));
+    expect(() => QrLabel(''), throwsFormatException);
+    expect(QrLabel.supports('A' * 412), isTrue);
+    expect(QrLabel.supports('A' * 413), isFalse);
+    expect(QrLabel('Ю' * 100).modules, 65);
+  });
   test(
     'The printable HTML embeds only escaped data and inline vector bars',
     () {
@@ -133,6 +190,15 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('encode-lot')));
     await tester.pumpAndSettle();
     expect(find.text(item.lot), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('format-qr')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('qr-art')), findsOneWidget);
+    expect(find.byKey(const ValueKey('barcode-art')), findsNothing);
+    expect(find.text(item.lot), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('encode-variant')));
+    await tester.pumpAndSettle();
+    expect(find.text(item.spec.barcode), findsOneWidget);
+    expect(find.byKey(const ValueKey('qr-art')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

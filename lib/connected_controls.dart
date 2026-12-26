@@ -5,7 +5,13 @@ extension _BranchNotes on Workspace {
   void _restorePlans() {
     for (final site in locations.warehouses(branch)) {
       final id = remote?.warehouseId(site);
-      final saved = remote?.layouts[id] ?? _plans[_planId(site)];
+      final local = _plans[_planId(site)];
+      final shared = remote?.layouts[id];
+      // Older servers can send a drawing without supporting layout writes.
+      // In that case keep the user's saved changes across refreshes.
+      final saved = remote?.layoutVersions[id] == null
+          ? local ?? shared
+          : shared ?? local;
       if (saved is! Map<String, dynamic>) continue;
       try {
         final plan = WarehousePlan.fromJson(saved)

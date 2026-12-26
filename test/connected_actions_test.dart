@@ -26,9 +26,11 @@ void main() {
   late ConnectedActions actions;
   late List<http.Request> writes;
   late String reject;
+  late List<Map<String, String>> received;
   late MockClient client;
   setUp(() async {
     reject = '';
+    received = [];
     writes = [];
     client = MockClient((request) async {
       final path = request.url.path.substring(
@@ -85,6 +87,7 @@ void main() {
           'id': jsonDecode(request.body)['id'] == 'v1' ? 'v1' : 'v2',
         },
         '/in-invoice/' => {'id': 'receipt'},
+        '/in-invoice/list' => received,
         _ => [],
       };
       return http.Response.bytes(
@@ -184,6 +187,67 @@ void main() {
       expect(model.onlineError, isNotEmpty);
       expect(key('post-invoice'), findsNothing);
       expect(model.book.items, isEmpty);
+      expect(model.awaitingReceiptNumbers, ['ARR']);
+      reject = '';
+      received = [
+        {'id': 'another', 'branch_id': '71', 'invoice_number': 'ARR'},
+      ];
+      await model.refreshInvoices();
+      expect(model.awaitingReceiptNumbers, ['ARR']);
+      received.single['id'] = 'receipt';
+      await model.refreshInvoices();
+      expect(model.awaitingReceiptNumbers, isEmpty);
+      expect(writes, hasLength(2));
+    },
+  );
+
+  testWidgets(
+    'Online Auto requests one barcode on tap and submits that value',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1280, 900);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final model = Workspace(StockBook.empty(), apiClient: client)
+        ..enter(
+          account: const LoginSession(
+            token: 'fixture',
+            displayName: 'Test',
+            accountId: 'account',
+          ),
+        );
+      await tester.pumpWidget(WarehouseApp(model: model));
+      await tester.pumpAndSettle();
+      Future<void> tap(Finder finder) async {
+        await tester.ensureVisible(finder.first);
+        await tester.pumpAndSettle();
+        await tester.tap(finder.first);
+        await tester.pumpAndSettle();
+      }
+
+      Finder key(String name) => find.byKey(ValueKey(name));
+      await tap(find.text('Inventory'));
+      await tap(find.text('Add product'));
+      await tester.enterText(key('add-name'), 'New product');
+      await tap(key('add-manufacturer'));
+      await tap(key('option-manufacturer-Brand'));
+      await tap(key('auto-ref'));
+      await tap(key('auto-barcode'));
+      expect(writes, hasLength(1));
+      expect(
+        writes.single.url.path,
+        endsWith('/product/variant/barcode/generate'),
+      );
+      expect(jsonDecode(writes.single.body)['supplierCode'], 'M');
+      expect(jsonDecode(writes.single.body)['categoryCode'], 'CAT');
+      expect(
+        tester.widget<TextField>(key('add-barcode')).controller!.text,
+        '702',
+      );
+      await tap(key('save-product'));
+      expect(writes, hasLength(3));
+      expect(jsonDecode(writes.last.body)['barCode'], '702');
+      expect(tester.takeException(), isNull);
     },
   );
 
@@ -301,7 +365,7 @@ void main() {
     () async {
       final (book, invoice) = prepare();
       expect(writes, isEmpty);
-      await actions.receive(book, invoice);
+      expect(await actions.receive(book, invoice), 'receipt');
       final data = jsonDecode(writes.single.body);
       expect(data['branchId'], '71');
       expect(data['invoice_number'], 'ARR');

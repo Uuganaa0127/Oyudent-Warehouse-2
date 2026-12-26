@@ -10,6 +10,9 @@ class CountEntry {
     required this.name,
     required this.ref,
     required this.shelf,
+    String? previousShelf,
+    this.previousLocationId,
+    this.destinationLocationId,
     required this.lot,
     required this.expiry,
     required this.price,
@@ -20,8 +23,13 @@ class CountEntry {
     required this.quantity,
     required this.note,
     required this.time,
-  });
+  }) : previousShelf = previousShelf ?? shelf;
   final String id, variantId, name, ref, shelf, lot, note;
+  // Older saved counts had a fixed shelf. Treat that as their original
+  // location so reopening a legacy draft never implies a move.
+  final String previousShelf;
+  final String? previousLocationId, destinationLocationId;
+  bool get shelfChanged => !Locations.same(previousShelf, shelf);
   final String? itemId;
   final DateTime? expiry;
   final DateTime time;
@@ -35,6 +43,9 @@ class CountEntry {
         name: j['name'],
         ref: j['ref'],
         shelf: j['shelf'],
+        previousShelf: j['previousShelf'],
+        previousLocationId: j['previousLocationId'],
+        destinationLocationId: j['destinationLocationId'],
         lot: j['lot'],
         expiry: j['expiry'] == null ? null : DateTime.parse(j['expiry']),
         time: DateTime.parse(j['time']),
@@ -53,6 +64,10 @@ class CountEntry {
     'name': name,
     'ref': ref,
     'shelf': shelf,
+    'previousShelf': previousShelf,
+    if (previousLocationId != null) 'previousLocationId': previousLocationId,
+    if (destinationLocationId != null)
+      'destinationLocationId': destinationLocationId,
     'lot': lot,
     'expiry': expiry?.toIso8601String(),
     'time': time.toIso8601String(),
@@ -217,12 +232,17 @@ class CountBatches {
                 expiry: e.expiry,
               )
             : book.item(e.itemId!);
+        if (e.shelfChanged) book.setShelf(row, e.shelf);
         if (row.minimum != e.minimum) book.setMinimum(row, e.minimum);
         book.apply(
           itemId: row.id,
           type: ActionType.count,
           quantity: e.quantity,
-          note: [request.id, if (e.note.isNotEmpty) e.note].join(' · '),
+          note: [
+            request.id,
+            if (e.shelfChanged) '${e.previousShelf} → ${e.shelf}',
+            if (e.note.isNotEmpty) e.note,
+          ].join(' · '),
           now: now,
         );
       }
@@ -315,25 +335,43 @@ class CountBatches {
         );
       }
 
+      // Expected quantities belong to the original locations, even when
+      // the whole lot was found on another shelf. A location first seen in
+      // this count starts at zero. Only approval changes the placements.
+      final placements = <String, WarehouseApiRow>{};
+      WarehouseApiRow placement(String id) => placements.putIfAbsent(
+        id,
+        () => {
+          'location_id': id.isEmpty ? null : id,
+          'expected': 0,
+          'counted': 0,
+        },
+      );
+      final sources = <String>{}, destinations = <String>{};
+      for (final line in lines) {
+        final original = source.locationIdForItem(items[line.itemId]!);
+        final target = line.shelfChanged
+            ? source.locationId(line.shelf)
+            : original;
+        if (!sources.add(original) || !destinations.add(target)) {
+          throw StateError(
+            w.t(
+              'Count each shelf once for this lot. Refresh and check the locations.',
+              'Цувралын тавиур бүрийг нэг удаа тоолно. Шинэчилж байршлыг шалгана уу.',
+            ),
+          );
+        }
+        placement(original)['expected'] = line.before;
+        final destination = placement(target);
+        destination['counted'] = line.quantity;
+        if (line.note.trim().isNotEmpty) destination['note'] = line.note.trim();
+      }
       final at = lines
           .map((e) => e.time)
           .reduce((a, b) => a.isAfter(b) ? a : b);
       result.add({
         'stock_id': group.key,
-        'placements': [
-          for (final line in lines)
-            {
-              'location_id': switch (source.locationIdForItem(
-                items[line.itemId]!,
-              )) {
-                '' => null,
-                final id => id,
-              },
-              'expected': line.before,
-              'counted': line.quantity,
-              if (line.note.trim().isNotEmpty) 'note': line.note.trim(),
-            },
-        ],
+        'placements': placements.values.toList(),
         'expected': lines.fold<int>(0, (n, e) => n + e.before),
         'counted': lines.fold<int>(0, (n, e) => n + e.quantity),
         if (first.expiry != null)
@@ -356,6 +394,8 @@ class CountBatches {
       revisions[m.itemId] = (revisions[m.itemId] ?? 0) + 1;
     }
     final stock = <(String, String, String)>{};
+    final source = w.connected ? w.remote : null;
+    final occupied = <(String, String)>{};
     final dates = <(String, String), DateTime?>{};
     final shelves = w.shelves.map(Locations._key).toSet();
     final contested = <(String, String)>{};
@@ -369,9 +409,14 @@ class CountBatches {
 
     for (final i in items.values) {
       register(i.ref, i.lot, i.shelf, i.expiry);
+      if (source != null) occupied.add((source.stockId(i), key(i.shelf)));
     }
     for (final e in others) {
       register(e.ref, e.lot, e.shelf, e.expiry);
+      final item = items[e.itemId];
+      if (source != null && item != null) {
+        occupied.add((source.stockId(item), key(e.shelf)));
+      }
     }
     final seen = <String>{};
     for (final e in entries) {
@@ -396,7 +441,9 @@ class CountBatches {
         if (i == null ||
             !seen.add(i.id) ||
             i.spec != v ||
-            i.shelf != e.shelf ||
+            i.shelf != e.previousShelf ||
+            (e.previousLocationId != null &&
+                e.previousLocationId != source?.locationIdForItem(i)) ||
             i.lot != e.lot ||
             i.expiry != e.expiry ||
             i.price != e.price ||
@@ -407,6 +454,28 @@ class CountBatches {
             'Stock changed. Recount this lot.',
             'Үлдэгдэл өөрчлөгдсөн. Энэ цувралыг дахин тоолно уу.',
           );
+        }
+        if (e.shelfChanged) {
+          if (e.shelf.trim().isEmpty ||
+              !shelves.contains(key(e.shelf)) ||
+              (w.connected &&
+                  (source == null ||
+                      !_countShelfAllowed(source, i, e.shelf) ||
+                      e.destinationLocationId != source.locationId(e.shelf)))) {
+            invalid(
+              'Choose a registered shelf in the same warehouse.',
+              'Нэг агуулахын бүртгэлтэй тавиурыг сонгоно уу.',
+            );
+          }
+          final available = source == null
+              ? stock.add((key(e.ref), key(e.lot), key(e.shelf)))
+              : occupied.add((source.stockId(i), key(e.shelf)));
+          if (!available) {
+            invalid(
+              'This lot is already on that shelf. Enter the final quantity on each shelf.',
+              'Уг цуврал энэ тавиур дээр байна. Тавиур бүрийн эцсийн тоог оруулна уу.',
+            );
+          }
         }
       } else {
         final lot = (key(e.ref), key(e.lot));
@@ -430,4 +499,12 @@ class CountBatches {
       }
     }
   }
+}
+
+bool _countShelfAllowed(ConnectedStock source, Item item, String shelf) {
+  final warehouse = source.warehouseIdForItem(item);
+  return warehouse.isNotEmpty &&
+      source.stockId(item).isNotEmpty &&
+      source.locationId(shelf).isNotEmpty &&
+      source.warehouseIdForShelf(shelf) == warehouse;
 }

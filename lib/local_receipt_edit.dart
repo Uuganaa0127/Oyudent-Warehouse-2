@@ -88,7 +88,6 @@ editLocalReceipt({
         m['delta'] != before.quantity ||
         item['branch'] != invoice.to.name ||
         item['lot'] != before.lot ||
-        item['shelf'] != before.shelf ||
         item['expiry'] != before.expiry?.toIso8601String()) {
       throw ArgumentError(_stale);
     }

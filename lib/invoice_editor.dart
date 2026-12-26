@@ -23,8 +23,16 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
   String query = '', error = '';
   Map<String, String> original = {}, changes = {};
   String version = '';
+  WarehouseApiRow? order;
+  bool get needsOrder =>
+      doc.returnedTransfer &&
+      doc.from == branch &&
+      doc.branchId == site &&
+      w.api != null;
 
-  String get draftKey => 'receipt-edit:${branch.name}:${doc.id}';
+  String get draftKey => doc.transfer
+      ? 'transfer-edit:${site ?? branch.name}:${doc.id}'
+      : 'receipt-edit:${branch.name}:${doc.id}';
   bool get sameScope =>
       w.session == session &&
       w.branch == branch &&
@@ -41,11 +49,12 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
       !loading &&
       !failed &&
       !blocked &&
-      !doc.transfer &&
       doc.lines.isNotEmpty &&
       sameScope &&
       (doc.remote
-          ? doc.canEditReceipt && doc.branchId == site
+          ? doc.transfer
+                ? needsOrder && order != null
+                : doc.canEditReceipt && doc.branchId == site
           : !w.connected && !book.hasRemote && !doc.partial);
 
   @override
@@ -53,7 +62,7 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
     super.initState();
     // Resolve even apparently complete summary lines. They may contain today's
     // balance instead of the original quantity or omit other lots.
-    if (needsDetails) {
+    if (needsDetails || needsOrder) {
       loading = true;
       unawaited(load());
     }
@@ -68,6 +77,27 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
 
   Future<void> load() async {
     try {
+      if (needsOrder) {
+        final data = await w.api!.orderDetails(site!, doc.remoteId);
+        if (!mounted || !sameScope) return;
+        final result = doc.resolveReturnedOrder(data, w.book);
+        // Ensure every required POS identity and amount is available.
+        returnedTransferPayload(
+          invoice: result,
+          branchId: site!,
+          order: data,
+          revision: ReceiptRevision.parse(
+            result,
+            ReceiptRevision.fields(result),
+          ),
+        );
+        setState(() {
+          order = data;
+          doc = result;
+          failed = loading = false;
+        });
+        return;
+      }
       final result = await book.loadReceiptDetails(
         doc,
         api: w.api!,
@@ -103,7 +133,9 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
 
   void startEdit() {
     if (!canEdit) return;
-    version = receiptVersion(doc);
+    version = order == null
+        ? receiptVersion(doc)
+        : sha256.convert(utf8.encode(jsonEncode(order))).toString();
     original = ReceiptRevision.fields(doc);
     final saved = w.drafts[draftKey];
     final restore =
@@ -139,16 +171,21 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
     if (error.isNotEmpty) setState(() => error = '');
   }
 
-  Future<bool> confirm() async =>
+  Future<bool> confirm({String? transferSummary}) async =>
       await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: Text(t('Update this invoice?', 'Падаан засах уу?')),
+          title: Text(
+            doc.transfer
+                ? t('Update this transfer?', 'Шилжүүлгийг засах уу?')
+                : t('Update this invoice?', 'Падаан засах уу?'),
+          ),
           content: Text(
-            t(
-              'Save changes to ${doc.number} in ${w.branchName}? This can change the recorded stock for the existing receipt.',
-              '${w.branchName} салбарын ${doc.number} падааны засварыг хадгалах уу? Орлогод авсан барааны үлдэгдэл өөрчлөгдөж болно.',
-            ),
+            transferSummary ??
+                t(
+                  'Save changes to ${doc.number} in ${w.branchName}? This can change the recorded stock for the existing receipt.',
+                  '${w.branchName} салбарын ${doc.number} падааны засварыг хадгалах уу? Орлогод авсан барааны үлдэгдэл өөрчлөгдөж болно.',
+                ),
           ),
           actions: [
             TextButton(
@@ -158,7 +195,11 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
             FilledButton(
               key: const ValueKey('confirm-edit-receipt'),
               onPressed: () => Navigator.pop(ctx, true),
-              child: Text(t('Update invoice', 'Шинэчлэх')),
+              child: Text(
+                doc.transfer
+                    ? t('Update transfer', 'Шинэчлэх')
+                    : t('Update invoice', 'Шинэчлэх'),
+              ),
             ),
           ],
         ),
@@ -189,7 +230,76 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
     bool submitted = false, saved = false;
     try {
       final revision = ReceiptRevision.parse(doc, {...original, ...changes});
-      if (doc.remote) {
+      if (doc.transfer) {
+        final payload = doc.remote
+            ? returnedTransferPayload(
+                invoice: doc,
+                branchId: site!,
+                order: order!,
+                revision: revision,
+              )
+            : null;
+        final total =
+            payload?['total'] as num? ??
+            revision.lines.fold<num>(
+              0,
+              (v, row) => v + row.quantity * row.cost,
+            );
+        final details =
+            '${_InvoiceDisplay(context, w).party(doc)}\n${revision.number} · ${date(revision.time)} · ${_invoiceMagnitude(total)} MNT';
+        final message = doc.remote
+            ? t(
+                'Save this returned order in POS?',
+                'Буцаагдсан захиалгыг POS-д хадгалах уу?',
+              )
+            : t(
+                'This updates both branches in the demo.',
+                'Демо горимын хоёр салбарын үлдэгдэл шинэчлэгдэнэ.',
+              );
+        if (!await confirm(transferSummary: '$details\n\n$message') ||
+            !mounted ||
+            !sameScope) {
+          return;
+        }
+        if (payload != null) {
+          await _savingOnline(context, w, (source) async {
+            if (source.scope != site || !sameScope) throw _refreshNeeded;
+            final fresh = await source.api.orderDetails(site!, doc.remoteId);
+            if (!mounted || !sameScope || source != w.remote) {
+              throw _refreshNeeded;
+            }
+            if (jsonEncode(fresh) != jsonEncode(order)) {
+              blocked = true;
+              throw const ReceiptEditError(
+                'The POS order changed. Reopen it to review the latest values.',
+                'POS захиалга өөрчлөгдсөн тул дахин нээнэ үү.',
+              );
+            }
+            submitted = true;
+            await source.api.updateReturnedTransfer(
+              site!,
+              doc.remoteId,
+              payload,
+            );
+            saved = true;
+          });
+          if (!sameScope) return;
+          w.saveDraft(draftKey, null);
+          await w.refreshOnline();
+        } else {
+          final result = editLocalTransfer(
+            stock: w.book,
+            invoices: book,
+            invoice: doc,
+            revision: revision,
+          );
+          w.saveDraft(draftKey, null);
+          w.book = result.stock;
+          w.invoices = result.invoices;
+          w.commit();
+          saved = true;
+        }
+      } else if (doc.remote) {
         final payload = revision.payload(doc, site!);
         if (!await confirm() || !mounted || !sameScope) return;
         await _savingOnline(context, w, (source) async {
@@ -349,8 +459,8 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
       if (row.sourceShelf.isNotEmpty)
         '${t("From", "Эхлэл")} ${row.sourceShelf}',
       if (row.shelf.isNotEmpty) '${t("Shelf", "Тавиур")} ${row.shelf}',
-      if (!editing && row.lot.isNotEmpty) 'LOT ${row.lot}',
-      if (!editing && row.expiry != null)
+      if ((!editing || doc.transfer) && row.lot.isNotEmpty) 'LOT ${row.lot}',
+      if ((!editing || doc.transfer) && row.expiry != null)
         '${t("Expiry", "Дуусах")} ${date(row.expiry)}',
     ];
     return Container(
@@ -418,17 +528,23 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
             grid([
               field(
                 'quantity-$i',
-                t('Received quantity', 'Орлогын тоо'),
+                doc.transfer
+                    ? t('Transfer quantity', 'Шилжүүлэх тоо')
+                    : t('Received quantity', 'Орлогын тоо'),
                 amount: true,
               ),
               field(
                 'cost-$i',
-                t('Unit cost · MNT', 'Өртөг · MNT'),
+                doc.transfer
+                    ? t('Unit price · MNT', 'Нэгж үнэ · MNT')
+                    : t('Unit cost · MNT', 'Өртөг · MNT'),
                 amount: true,
               ),
-              field('lot-$i', t('Lot number', 'Цуврал')),
-              field('expiry-$i', t('Expiry date', 'Дуусах огноо')),
-              if (doc.remote) ...[
+              if (!doc.transfer) ...[
+                field('lot-$i', t('Lot number', 'Цуврал')),
+                field('expiry-$i', t('Expiry date', 'Дуусах огноо')),
+              ],
+              if (doc.remote && !doc.transfer) ...[
                 field(
                   'net-$i',
                   t('Sale excl. VAT · MNT', 'НӨАТ-гүй үнэ · MNT'),
@@ -505,6 +621,7 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
         ],
         if (editing) ...[
           if (doc.remote &&
+              !doc.transfer &&
               doc.lines.any(
                 (l) => l.netUnitPrice == null || l.grossUnitPrice == null,
               )) ...[
@@ -553,7 +670,20 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
               label: Text(t('Retry', 'Дахин оролдох')),
             ),
           ),
-        ] else if (doc.partial ||
+        ] else if (doc.remote && doc.transfer && !canEdit && !editing)
+          Text(
+            doc.returnedTransfer && doc.from != branch
+                ? t(
+                    'To edit this returned transfer, switch to the sending branch.',
+                    'Буцаагдсан шилжүүлгийг засахын тулд илгээсэн салбарыг сонгоно уу.',
+                  )
+                : t(
+                    'POS allows edits only for returned orders in the sending branch.',
+                    'Зөвхөн илгээсэн салбарын буцаагдсан POS захиалгыг засах боломжтой.',
+                  ),
+            style: txt(13, FontWeight.w500, muted),
+          )
+        else if (doc.partial ||
             doc.lines.isEmpty ||
             doc.remote && !doc.transfer && !canEdit && !editing)
           Text(
@@ -621,7 +751,9 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
                     Expanded(
                       child: label(
                         editing
-                            ? t('Edit invoice', 'Падаан засах')
+                            ? doc.transfer
+                                  ? t('Edit transfer', 'Шилжүүлэг засах')
+                                  : t('Edit invoice', 'Падаан засах')
                             : doc.number.isEmpty
                             ? '—'
                             : doc.number,
@@ -632,12 +764,16 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
                     ),
                     if (!editing && canEdit)
                       TextButton.icon(
-                        key: const ValueKey('edit-receipt'),
+                        key: ValueKey(
+                          doc.transfer ? 'edit-transfer' : 'edit-receipt',
+                        ),
                         onPressed: startEdit,
                         icon: const Icon(Icons.edit_outlined, size: 18),
                         label: Text(
                           compact
                               ? t('Edit', 'Засах')
+                              : doc.transfer
+                              ? t('Edit transfer', 'Шилжүүлэг засах')
                               : t('Edit invoice', 'Падаан засах'),
                         ),
                       ),

@@ -19,6 +19,7 @@ const _review = {
 class _Fixture {
   final posts = <http.Request>[];
   bool failSubmit = false;
+  bool unassigned = false;
   int count = 1;
   late Workspace w;
   Future<void> start({Map<String, dynamic> access = const {}}) async {
@@ -61,13 +62,15 @@ class _Fixture {
         '/warehouse/locations' => {
           'warehouses': [
             {'id': 'w'},
+            {'id': 'other'},
           ],
           'locations': [
-            for (final n in [1, 2])
+            for (final n in [1, 2, 3])
               {'id': 'l$n', 'warehouse_id': 'w', 'code': 'O-1-$n'},
+            {'id': 'l9', 'warehouse_id': 'other', 'code': 'OTHER-9'},
           ],
           'rows': [
-            for (final n in [1, 2])
+            for (final n in unassigned ? <int>[] : [1, 2])
               {
                 'stock_id': 's',
                 'location_id': 'l$n',
@@ -173,6 +176,67 @@ Future<void> _tap(WidgetTester tester, String id) async {
 }
 
 void main() {
+  testWidgets(
+    'Editing a split shelf sends the original and destination balances for approval',
+    (tester) async {
+      final f = _Fixture();
+      await f.start();
+      final w = f.w, item = f.w.items.first;
+      await f.show(tester);
+      await _tap(tester, 'count-item-${item.id}');
+      await _tap(tester, 'count-shelf');
+      expect(_key('option-count-shelf-OTHER-9'), findsNothing);
+      await _tap(tester, 'option-count-shelf-O-1-2');
+      await tester.enterText(_key('amount'), '3');
+      await tester.pumpAndSettle();
+      await _tap(tester, 'confirm-operation');
+      expect(find.textContaining('already on that shelf'), findsOneWidget);
+      expect(w.counts.draft(w.branch), isEmpty);
+      await _tap(tester, 'count-shelf');
+      await _tap(tester, 'option-count-shelf-O-1-3');
+      await _tap(tester, 'confirm-operation');
+      expect(f.posts, isEmpty);
+      expect(w.counts.draft(w.branch).single.destinationLocationId, 'l3');
+      f.stage(w.items.last);
+      await _tap(tester, 'submit-count');
+      final posted = jsonDecode(f.posts.single.body).single;
+      expect(posted['expected'], 7);
+      expect(posted['counted'], 8);
+      expect(
+        posted['placements'],
+        unorderedEquals([
+          {'location_id': 'l1', 'expected': 3, 'counted': 0},
+          {'location_id': 'l2', 'expected': 4, 'counted': 5},
+          {'location_id': 'l3', 'expected': 0, 'counted': 3},
+        ]),
+      );
+      expect(item.shelf, 'O-1-1');
+      expect(w.items.map((i) => i.qty), [3, 4]);
+    },
+  );
+  testWidgets(
+    'Unassigned stock retains a null source location in the count report',
+    (tester) async {
+      final f = _Fixture()..unassigned = true;
+      await f.start();
+      final w = f.w, item = f.w.items.single;
+      expect(item.shelf, isEmpty);
+      await f.show(tester);
+      await _tap(tester, 'count-item-${item.id}');
+      await _tap(tester, 'count-shelf');
+      await _tap(tester, 'option-count-shelf-O-1-3');
+      await tester.enterText(_key('amount'), '7');
+      await tester.pumpAndSettle();
+      await _tap(tester, 'confirm-operation');
+      w.counts = CountBatches.fromJson(w.counts.toJson());
+      expect(w.counts.serverRows(w).single['placements'], [
+        {'location_id': null, 'expected': 7, 'counted': 0},
+        {'location_id': 'l3', 'expected': 0, 'counted': 7},
+      ]);
+      expect(item.shelf, isEmpty);
+      expect(f.posts, isEmpty);
+    },
+  );
   testWidgets('a partial lot shows the missing address without posting', (
     tester,
   ) async {

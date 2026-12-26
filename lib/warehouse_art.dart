@@ -296,8 +296,8 @@ class _Scene {
   _Scene(this.canvas);
   final Canvas canvas;
   static const _navy = (top: 0xff485989, left: 0xff182247, front: 0xff263864);
-  static const _steel = (top: 0xffaebcff, left: 0xff313991, front: 0xff565de4);
-  static const _blue = (top: 0xff899cff, left: 0xff2e369d, front: 0xff4547c8);
+  static const _steel = (top: 0xffaccefa, left: 0xff254c89, front: 0xff467cca);
+  static const _blue = (top: 0xff87b5f4, left: 0xff1f478a, front: 0xff315dc7);
   static const _yellow = (top: 0xffffe799, left: 0xffef8d22, front: 0xffffbb31);
   static const _wood = (top: 0xffefbd84, left: 0xff91604f, front: 0xffbd8056);
   static const _paper = [

@@ -226,6 +226,7 @@ void main() {
 
         if (width < 930) await tap(find.byTooltip('Menu'));
         await tap(find.text('Warehouses'));
+        expect(find.text('Demo · This device'), findsOneWidget);
         await tap(find.text('Add shelf'));
         expect(find.text('$prefix-1-1'), findsOneWidget);
         expect(find.text('$prefix-1-3'), findsOneWidget);

@@ -3,22 +3,34 @@ import 'dart:math' as math;
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'invoices.dart';
 import 'stock.dart';
 
-const _incoming = Color(0xFF564CDC);
-const _outgoing = Color(0xFF19B9A4);
-const _ink = Color(0xFF19233C);
+const _incoming = Color(0xFF315DC7);
+const _outgoing = Color(0xFF109F91);
+const _ink = Color(0xFF162941);
 const _label = TextStyle(
   fontSize: 11,
   height: 1,
   fontWeight: FontWeight.w500,
-  color: Color(0xFF728099),
+  color: Color(0xFF586C82),
 );
 
 class MovementChart extends StatefulWidget {
-  const MovementChart({super.key, required this.movements, required this.mn});
+  const MovementChart({super.key, required this.movements, required this.mn})
+    : receipts = null,
+      transfers = const [];
+
+  const MovementChart.documents({
+    super.key,
+    required this.receipts,
+    required this.transfers,
+    required this.mn,
+  }) : movements = const [];
 
   final List<Movement> movements;
+  final List<WarehouseInvoice>? receipts;
+  final List<WarehouseInvoice> transfers;
   final bool mn;
 
   @override
@@ -37,8 +49,13 @@ class _MovementChartState extends State<MovementChart> {
   int _days = 7;
   final _number = NumberFormat.decimalPattern('en_US');
 
-  String get _received => widget.mn ? 'Орлого' : 'Received';
-  String get _issued => widget.mn ? 'Зарлага' : 'Issued';
+  bool get _documents => widget.receipts != null;
+  String get _received => _documents
+      ? (widget.mn ? 'Орлогын падаан' : 'Receipt invoices')
+      : (widget.mn ? 'Орлого' : 'Received');
+  String get _issued => _documents
+      ? (widget.mn ? 'Шилжүүлгийн захиалга' : 'Transfer orders')
+      : (widget.mn ? 'Зарлага' : 'Issued');
   String _period(int n) => widget.mn ? '$n хоног' : '$n days';
 
   List<_Day> _series() {
@@ -47,6 +64,23 @@ class _MovementChartState extends State<MovementChart> {
     for (int i = _days - 1; i >= 0; i--) {
       final date = DateUtils.addDaysToDate(today, -i);
       days[date] = _Day(date);
+    }
+    // A receipt can be linked to a transfer and shelf changes can be internal.
+    // Count documents in separate series without estimating stock deltas.
+    if (_documents) {
+      for (final list in [widget.receipts!, widget.transfers]) {
+        for (final invoice in list) {
+          if (invoice.missingDate) continue;
+          final day = days[DateUtils.dateOnly(invoice.time)];
+          if (day == null) continue;
+          if (invoice.showIncoming) {
+            day.received++;
+          } else {
+            day.issued++;
+          }
+        }
+      }
+      return days.values.toList();
     }
     for (final move in widget.movements) {
       // A count corrects the balance but does not move stock.
@@ -120,7 +154,9 @@ class _MovementChartState extends State<MovementChart> {
                 alignment: Alignment.centerLeft,
                 fit: BoxFit.scaleDown,
                 child: Text(
-                  widget.mn ? 'Барааны хөдөлгөөн' : 'Stock movement',
+                  _documents
+                      ? (widget.mn ? 'Баримтын тоо' : 'Documents by date')
+                      : (widget.mn ? 'Барааны хөдөлгөөн' : 'Stock movement'),
                   style: const TextStyle(
                     fontSize: 17,
                     color: _ink,
@@ -147,7 +183,11 @@ class _MovementChartState extends State<MovementChart> {
           child: max == 0
               ? Center(
                   child: Text(
-                    widget.mn
+                    _documents
+                        ? (widget.mn
+                              ? 'Энэ хугацааны баримт алга'
+                              : 'No dated documents loaded for this period')
+                        : widget.mn
                         ? 'Энэ хугацаанд хөдөлгөөн гараагүй'
                         : 'No movement in this period',
                     style: _label.copyWith(fontSize: 13),

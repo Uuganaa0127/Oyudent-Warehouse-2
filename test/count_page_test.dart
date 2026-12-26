@@ -136,6 +136,50 @@ void main() {
     },
   );
   testWidgets(
+    'A shelf correction survives review and applies once on approval',
+    (t) async {
+      final w = Workspace(StockBook.demo());
+      final row = w.items.first;
+      final originalShelf = row.shelf;
+      final count = row.qty, rowCount = w.items.length;
+      final other = w.book.items.firstWhere(
+        (i) => i.branch == Branch.centech && i.spec == row.spec,
+      );
+      await start(t, w, 1280);
+      await tap(t, key('count-item-${row.id}'));
+      await tap(t, key('count-shelf'));
+      await enter(t, 'search-count-shelf', 'B-01');
+      await tap(t, key('option-count-shelf-B-01'));
+      expect(find.textContaining('After approval'), findsOneWidget);
+      await enter(t, 'amount', '$count');
+      await tap(t, key('confirm-operation'));
+      final draft = w.counts.draft(w.branch).single;
+      expect(draft.previousShelf, originalShelf);
+      expect(draft.shelf, 'B-01');
+      expect(draft.delta, 0);
+      expect(row.shelf, originalShelf);
+      await tap(t, key('submit-count'));
+      await tap(t, key('reject-count'));
+      expect(row.shelf, originalShelf);
+      expect(w.counts.draft(w.branch).single.shelf, 'B-01');
+      await tap(t, key('submit-count'));
+      expect(row.shelf, originalShelf);
+      await tap(t, key('approve-count'));
+      expect(row.shelf, 'B-01');
+      expect(row.qty, count);
+      expect(w.items, hasLength(rowCount));
+      expect(other.shelf, originalShelf);
+      expect(w.log.first.note, contains('$originalShelf → B-01'));
+      expect(w.log.first.delta, 0);
+      final restored = CountBatches.fromJson(w.counts.toJson());
+      final line = restored.history(w.branch).first.entries.single;
+      expect(line.previousShelf, originalShelf);
+      expect(line.shelf, 'B-01');
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'Count a new catalog variant by barcode with one generated lot on a searched shelf',
     (t) async {
       final w = Workspace(StockBook.demo())..mn = true;

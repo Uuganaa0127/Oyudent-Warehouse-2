@@ -489,6 +489,40 @@ void main() {
     expect(key('option-unit-Twin jar'), findsOneWidget);
   });
 
+  testWidgets(
+    'Auto fills both fields immediately and persists generated codes',
+    (t) async {
+      final w = Workspace(StockBook.demo());
+      await start(t, w);
+      await tap(t, find.text('Add product'));
+      await tap(t, find.text('Descriptions'));
+      expect(key('add-code'), findsNothing);
+      expect(key('add-en'), findsOneWidget);
+      await enter(t, 'name', 'Demo Tips');
+      String read(String id) =>
+          t.widget<TextField>(key('add-$id')).controller!.text;
+      await tap(t, key('auto-ref'));
+      await tap(t, key('auto-barcode'));
+      final firstRef = read('ref'), firstBarcode = read('barcode');
+      expect(firstRef, w.book.nextRef());
+      expect(firstBarcode, w.book.nextBarcode());
+      await tap(t, key('auto-ref'));
+      await tap(t, key('auto-barcode'));
+      final ref = read('ref'), barcode = read('barcode');
+      expect(ref, w.book.nextRef([firstRef]));
+      expect(barcode, w.book.nextBarcode([firstBarcode]));
+      await tap(t, find.text('Cancel'));
+      await tap(t, find.text('Add product'));
+      expect(read('ref'), ref);
+      expect(read('barcode'), barcode);
+      await tap(t, key('save-product'));
+      expect(w.book.variants.last.ref, ref);
+      expect(w.book.variants.last.barcode, barcode);
+      expect(w.book.variants.last.product.code, isEmpty);
+      expect(t.takeException(), isNull);
+    },
+  );
+
   testWidgets('Reserve typed barcodes before assigning earlier blank codes', (
     t,
   ) async {

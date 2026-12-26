@@ -243,8 +243,8 @@ extension _Overview on _HomeState {
               indigo,
               size: 33,
             ),
-            d.number,
-            [display.party(d), if (!d.missingDate) date(d.time)].join('  ·  '),
+            _invoiceNumber(w, d),
+            _invoiceDate(w, d),
             t('${_invoiceQuantity(d)} units', '${_invoiceQuantity(d)} ш'),
             indigo,
             () => display.show(d),
@@ -280,11 +280,20 @@ extension _Overview on _HomeState {
           pad: width < 425 ? 14 : 20,
           SizedBox(
             height: 244,
-            child: MovementChart(movements: log, mn: w.mn),
+            child: w.connected
+                ? MovementChart.documents(
+                    receipts: receipts,
+                    transfers: transfers,
+                    mn: w.mn,
+                  )
+                : MovementChart(movements: log, mn: w.mn),
           ),
         ),
         gap(g),
-        movementList(log.take(5).toList(), width, preview: true),
+        if (w.connected)
+          serverActivity(preview: true)
+        else
+          movementList(log.take(5).toList(), width, preview: true),
       ],
     );
   }
@@ -307,7 +316,7 @@ extension _Overview on _HomeState {
         const Icon(Icons.calendar_today_outlined, size: 15, color: indigo),
         gap(8),
         Flexible(
-          child: label(dateText, size: 13, color: const Color(0xff565593)),
+          child: label(dateText, size: 13, color: const Color(0xff385880)),
         ),
       ],
     );
@@ -337,11 +346,11 @@ extension _Overview on _HomeState {
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         gradient: const LinearGradient(
-          colors: [Color(0xffefefff), Color(0xffe8ebff), Color(0xffdae1ff)],
+          colors: [Color(0xffeef4ff), Color(0xffe4efff), Color(0xffd6efee)],
           stops: [0, .55, 1],
         ),
         borderRadius: radius(18),
-        border: Border.all(color: const Color(0xffdfe2fc)),
+        border: Border.all(color: const Color(0xffd1e3f0)),
       ),
       child: Stack(
         children: [

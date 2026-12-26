@@ -81,7 +81,7 @@ class ReceiptRevision {
       'lot-$i': l.lot,
       'expiry-$i': receiptDay(l.expiry),
       'cost-$i': receiptDecimal(l.unitCost ?? l.price),
-      if (doc.remote) ...{
+      if (doc.remote && !doc.transfer) ...{
         'net-$i': l.netUnitPrice?.toString() ?? '',
         'gross-$i': l.grossUnitPrice?.toString() ?? '',
       },
@@ -146,8 +146,8 @@ class ReceiptRevision {
           lot: field('lot-$i'),
           expiry: expiry,
           cost: amount('cost'),
-          net: original.remote ? amount('net') : null,
-          gross: original.remote ? amount('gross') : null,
+          net: original.remote && !original.transfer ? amount('net') : null,
+          gross: original.remote && !original.transfer ? amount('gross') : null,
         ),
       );
     }

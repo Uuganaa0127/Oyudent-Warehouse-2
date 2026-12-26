@@ -305,6 +305,80 @@ class _CatalogDialogState extends State<_CatalogDialog> {
       ? w.book.catalogProduct(info.get('name'), category, selectedBrand)
       : null;
 
+  Future<void> _generateIdentifier(String field) async {
+    if (busy || submitted) return;
+    final draft = current;
+    final inputs = _catalogInputs(w.book, drafts);
+    // Reserve sibling previews as well as manual values so generating a code
+    // on any tab keeps the others stable. The first tap accepts its hint.
+    final reserved = <String>{
+      for (final (i, input) in inputs.indexed) ...[
+        if (i != index || field != 'ref' || draft.get(field).isNotEmpty)
+          input.ref.toLowerCase(),
+        if (i != index || field != 'barcode' || draft.get(field).isNotEmpty)
+          input.barcode.toLowerCase(),
+      ],
+    };
+    final source = w.remote;
+    try {
+      final String code;
+      if (field == 'ref') {
+        code = w.book.nextRef(reserved);
+      } else if (!w.connected) {
+        code = w.book.nextBarcode(reserved);
+      } else {
+        final brand = existing?.manufacturer ?? selectedBrand;
+        final group = existing?.category ?? category;
+        if (brand.isEmpty || group.isEmpty) {
+          setState(
+            () => error = t(
+              'Select a brand and category to generate a barcode.',
+              'Баркод үүсгэхийн тулд брэнд, ангиллаа сонгоно уу.',
+            ),
+          );
+          return;
+        }
+        setState(() => busy = true);
+        code = await _savingOnline(context, w, (stock) {
+          final actions = ConnectedActions(stock);
+          return actions._generateBarcode(
+            actions._code('manufacturer', brand),
+            actions._code('category', group),
+            {
+              ...reserved,
+              for (final variant in stock.book.variants) ...[
+                variant.ref.toLowerCase(),
+                variant.barcode.toLowerCase(),
+              ],
+            },
+          );
+        }, progressMessage: t('Generating barcode…', 'Баркод үүсгэж байна…'));
+        if (!mounted || w.remote != source) return;
+      }
+      _change(() {
+        draft.field(field).value = TextEditingValue(
+          text: code,
+          selection: TextSelection.collapsed(offset: code.length),
+        );
+        error = null;
+      });
+    } on InvoiceSignInExpired {
+      if (source == w.remote) w.signOut();
+    } catch (e) {
+      if (!mounted || source != w.remote) return;
+      setState(
+        () => error = e is WarehouseApiException
+            ? e.message(w.mn)
+            : t(
+                'Could not generate a code. Enter it manually or try again.',
+                'Код үүсгэж чадсангүй. Гараар оруулах эсвэл дахин оролдоно уу.',
+              ),
+      );
+    } finally {
+      if (mounted && busy) setState(() => busy = false);
+    }
+  }
+
   Future<void> submit() async {
     if (busy || submitted) return;
     if (!fitsBrand(existing)) {
@@ -371,7 +445,6 @@ class _CatalogDialogState extends State<_CatalogDialog> {
             name: info.get('name'),
             category: category,
             manufacturer: selectedBrand,
-            code: info.get('code'),
             country: info.get('country'),
             mongolianName: info.get('mnName'),
             descriptionEn: info.get('en'),
@@ -677,13 +750,11 @@ class _CatalogDialogState extends State<_CatalogDialog> {
         child: TextButton.icon(
           onPressed: () => setState(() => extra = !extra),
           icon: Icon(extra ? Icons.expand_less : Icons.expand_more, size: 20),
-          label: Text(t('Code & descriptions', 'Код, тайлбар')),
+          label: Text(t('Descriptions', 'Тайлбар')),
         ),
       ),
       if (extra) ...[
         gap(8),
-        field(info, 'code', t('Product code', 'Барааны код')),
-        gap(15),
         field(info, 'en', t('English description', 'Англи тайлбар'), lines: 2),
         gap(15),
         field(
@@ -821,10 +892,9 @@ class _CatalogDialogState extends State<_CatalogDialog> {
                   child: TextButton.icon(
                     key: const ValueKey('auto-ref'),
                     icon: const Icon(Icons.auto_awesome_outlined, size: 15),
-                    onPressed: () => _change(() {
-                      d.field('ref').clear();
-                      error = null;
-                    }),
+                    onPressed: busy || submitted
+                        ? null
+                        : () => _generateIdentifier('ref'),
                     label: Text(auto),
                   ),
                 ),
@@ -876,10 +946,9 @@ class _CatalogDialogState extends State<_CatalogDialog> {
                   child: TextButton.icon(
                     key: const ValueKey('auto-barcode'),
                     icon: const Icon(Icons.qr_code_rounded, size: 17),
-                    onPressed: () => _change(() {
-                      d.field('barcode').clear();
-                      error = null;
-                    }),
+                    onPressed: busy || submitted
+                        ? null
+                        : () => _generateIdentifier('barcode'),
                     label: Text(auto),
                   ),
                 ),

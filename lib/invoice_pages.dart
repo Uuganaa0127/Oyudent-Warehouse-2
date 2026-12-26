@@ -60,14 +60,8 @@ class _InvoicesState extends State<_InvoicesPage> {
   }
 
   Widget invoice(WarehouseInvoice i, bool narrow) {
-    final brands = i.lines
-        .map((l) => l.brand)
-        .where((s) => s.isNotEmpty)
-        .toSet()
-        .join(', ');
     final desc = [
-      if (!i.missingDate) date(i.time),
-      if (brands.isNotEmpty && brands != party(i)) brands,
+      if (i.transfer) party(i),
       if (i.remote && i.lines.isEmpty)
         t('Open to load products', 'Нээж барааг харна уу')
       else
@@ -100,13 +94,13 @@ class _InvoicesState extends State<_InvoicesPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   label(
-                    i.number.isEmpty ? '—' : i.number,
+                    _invoiceNumber(w, i),
                     size: 15,
                     weight: FontWeight.w800,
                     lines: 2,
                   ),
                   gap(3),
-                  label(party(i), lines: 2),
+                  label(_invoiceDate(w, i), size: 14, weight: FontWeight.w600),
                   if (i.lines.isNotEmpty) ...[
                     gap(4),
                     label(
@@ -267,6 +261,15 @@ class _InvoicesState extends State<_InvoicesPage> {
             if (w.invoicesBusy) const LinearProgressIndicator(),
             if (w.invoiceError.isNotEmpty)
               Text(w.invoiceError, style: txt(13, FontWeight.w500, red)),
+            if (!transfer && w.awaitingReceiptNumbers.isNotEmpty)
+              Text(
+                t(
+                  'Server accepted ${w.awaitingReceiptNumbers.join(", ")}. Waiting for receipt history to update. Refresh instead of posting again.',
+                  'Сервер ${w.awaitingReceiptNumbers.join(", ")} орлогыг хүлээн авсан. Орлогын түүх шинэчлэгдэхийг хүлээж байна. Дахин бүртгэлгүй жагсаалтыг шинэчилнэ үү.',
+                ),
+                key: const ValueKey('receipt-awaiting-history'),
+                style: txt(13, FontWeight.w600, amber),
+              ),
             if (book.hasRemote) ...[
               label(
                 incomplete
@@ -358,6 +361,14 @@ class _InvoicesState extends State<_InvoicesPage> {
   }
 }
 
+String _invoiceNumber(Workspace w, WarehouseInvoice doc) =>
+    doc.number.trim().isNotEmpty
+    ? doc.number
+    : w.t('Invoice number unavailable', 'Падааны дугаар байхгүй');
+
+String _invoiceDate(Workspace w, WarehouseInvoice doc) =>
+    doc.missingDate ? w.t('Date unavailable', 'Огноо байхгүй') : date(doc.time);
+
 class _InvoiceDisplay {
   const _InvoiceDisplay(this.context, this.w);
   final BuildContext context;
@@ -385,6 +396,8 @@ class _InvoiceDisplay {
   }
 
   String status(WarehouseInvoice i) => switch (i.status) {
+    'RETURNED' => t('Returned', 'Буцаагдсан'),
+    'DELIVERED' => t('Delivered', 'Хүргэгдсэн'),
     'Received' => t('Received', 'Хүлээн авсан'),
     'Transferred' => t('Transferred', 'Шилжүүлсэн'),
     _ => i.status,

@@ -198,7 +198,7 @@ class Item {
     required this.id,
     required this.branch,
     required this.spec,
-    required this.shelf,
+    required this._shelf,
     required this.lot,
     required this.price,
     required this._minimum,
@@ -206,7 +206,9 @@ class Item {
     this._qty = 0,
   });
 
-  final String id, shelf, lot;
+  final String id, lot;
+  String _shelf;
+  String get shelf => _shelf;
   final Variant spec;
   final Branch branch;
   final int price;
@@ -810,6 +812,24 @@ class StockBook {
     );
     items.add(row);
     return row;
+  }
+
+  /// An approved relocation keeps the lot and its movement history intact.
+  void setShelf(Item row, String shelf) {
+    if (!items.contains(row) || shelf.trim().isEmpty) {
+      throw ArgumentError('Choose a valid stock row and shelf.');
+    }
+    if (items.any(
+      (other) =>
+          other != row &&
+          other.branch == row.branch &&
+          _key(other.ref) == _key(row.ref) &&
+          _key(other.lot) == _key(row.lot) &&
+          _key(other.shelf) == _key(shelf),
+    )) {
+      throw ArgumentError(duplicateLot);
+    }
+    row._shelf = shelf.trim();
   }
 
   /// A count sets the balance. All other actions take a positive number of units.
