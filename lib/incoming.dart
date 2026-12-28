@@ -95,6 +95,12 @@ class _IncomingPageState extends State<_IncomingPage> {
   final input = TextEditingController();
 
   @override
+  void initState() {
+    super.initState();
+    unawaited(w.syncInbox());
+  }
+
+  @override
   void dispose() {
     input.dispose();
     super.dispose();
@@ -123,9 +129,11 @@ class _IncomingPageState extends State<_IncomingPage> {
         ],
       ),
     );
-    if (ok == true && mounted && w.arrivals.remove(invoice)) {
+    if (ok == true && mounted && w.arrivals.contains(invoice)) {
+      w.closeArrival(invoice, 'cancelled');
       w.saveDraft('incoming:${w.branch.name}:${invoice['id']}', null);
       w.commit();
+      unawaited(w.syncInbox());
     }
   }
 
@@ -206,6 +214,25 @@ class _IncomingPageState extends State<_IncomingPage> {
                     : t('Awaiting delivery', 'Хүлээгдэж буй'),
                 amber,
               ),
+              if (w.connected && w.inboxShared)
+                switch (invoice['issue']) {
+                  'duplicate' => badge(
+                    t(
+                      'Not shared: already registered',
+                      'Илгээгдээгүй · Давхардсан падаан',
+                    ),
+                    red,
+                  ),
+                  'stale' => badge(
+                    t('Changed on another device', 'Өөр төхөөрөмж дээр зассан'),
+                    red,
+                  ),
+                  _
+                      when invoice['version'] == null ||
+                          invoice['changed'] == true =>
+                    badge(t('Not sent yet', 'Илгээгдээгүй'), amber),
+                  _ => const SizedBox.shrink(),
+                },
               if (w.connected || !w.invoices.hasRemote)
                 OutlinedButton.icon(
                   key: ValueKey('open-${invoice['number']}'),

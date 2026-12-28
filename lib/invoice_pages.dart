@@ -207,7 +207,7 @@ class _InvoicesState extends State<_InvoicesPage> {
                   size: 27,
                   weight: FontWeight.w800,
                 ),
-                if (!transfer || (!w.connected && !book.hasRemote))
+                if (!transfer || w.connected || !book.hasRemote)
                   Wrap(
                     spacing: 10,
                     runSpacing: 10,

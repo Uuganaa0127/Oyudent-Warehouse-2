@@ -49,10 +49,14 @@ The signed-in reference editor reads the selected group directly through `/ref-d
 | PUT `/warehouse/:id/layout` | `saveLayout` | Versioned grid, walls, rack dimensions and shelf IDs |
 | GET `/warehouse/locations` | `locationData`, `locations` | Warehouses, shelves, balances and recent branch-scoped history. Activity displays the shelf records alongside receipts and transfer orders without replaying changes to balances. |
 | POST `/warehouse/locations` | `saveLocation` | `kind=save` creates or edits a shelf. `kind=move` moves stock between locations |
+| DELETE `/warehouse/locations/:id` | `deleteLocation` | Removes an empty shelf address and its place on the shared map. 409 when it holds stock, is in a pending count or is not the last column |
+| GET and POST `/warehouse/incoming`, POST `/warehouse/incoming/:id/close` | `incoming`, `saveIncoming`, `closeIncoming` | Versioned incoming invoices of the branch. 404 keeps them on this device |
+| GET and POST `/warehouse/product-requests`, GET `/warehouse/product-requests/:id`, POST `/warehouse/product-requests/:id/resolve` | `productRequests`, `saveProductRequest`, `productRequest`, `resolveProductRequest` | Missing products with photos. The list omits photos |
 | GET `/order/get-available-stocks` | `stocks` | Received balances by branch with only_received=1 and permission-scoped costs |
 | GET `/order/list` | `orders` | Optional `status_code`, including `ORDER_STATUS_PENDING` and `ORDER_STATUS_DELIVERED` |
 | GET `/order/detail/{id}` | `orderDetails` | Normalize `items`, `lines` or `products` to `items` |
 | POST `/order/` | `updateReturnedTransfer` | Update an existing returned transfer with its original POS order ID and sending branch after confirmation |
+| POST `/order/` | `createTransfer` | Creates a pending order for the other company. `requestId` makes a retry return the first order |
 | GET `/order/internal-transfer/list` | `internalTransfers` | Account-level POS comparisons between branches |
 | GET `/in-invoice/list` | `receipts` | Receiving branch owns each invoice, including one linked to another branch's order |
 | GET `/in-invoice/stock-detail/list` | `stockDetails` | Optional `in_invoice_id` for lines of a selected receipt |
@@ -77,7 +81,7 @@ Server-only inbox and archive calls are disabled on direct admin connections. Th
 
 ## Connected screens
 
-The signed-in Overview, Inventory, All products, Receipts, Transfers, Warehouses, Stock count and Reference data screens use the selected branch. Incoming invoices stay in the account’s local drafts until confirmation. Layouts are versioned on the server. Older servers without layout_version retain local storage. New warehouse records and shelf addresses use the API. Create transfers in POS. Only the sending branch can edit a returned order. The app reloads its details to check for conflicts before saving. A missing server endpoint cannot be replaced by a local balance change. The approval importer is read-only and does not start another app.
+The signed-in Overview, Inventory, All products, Receipts, Transfers, Warehouses, Stock count and Reference data screens use the selected branch. Incoming invoices are shared through the server and fall back to this device on older servers. Layouts are versioned on the server. Older servers without layout_version retain local storage. New warehouse records and shelf addresses use the API. A new transfer creates a pending order, which is shipped in POS or admin. Only the sending branch can edit a returned order. The app reloads its details to check for conflicts before saving. A missing server endpoint cannot be replaced by a local balance change. The approval importer is read-only and does not start another app.
 
 ## Verification
 

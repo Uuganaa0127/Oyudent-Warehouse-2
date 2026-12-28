@@ -564,10 +564,11 @@ class _CatalogDialogState extends State<_CatalogDialog> {
   void _completeDraft() {
     final request = widget.request;
     if (request != null) {
-      w.requests.removeWhere((r) => r.id == request.id && r.branch == w.branch);
+      w.closeRequest(request, 'registered');
     }
     w.saveDraft(draftKey, null);
     w.commit();
+    if (request != null) unawaited(w.syncInbox());
   }
 
   Widget field(

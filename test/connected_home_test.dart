@@ -128,7 +128,7 @@ void main() {
       await tap(find.text('All products'));
       expect(find.text('Medical 38'), findsWidgets);
       await tap(find.text('Transfers'));
-      expect(find.text('New transfer'), findsNothing);
+      expect(find.text('New transfer'), findsOneWidget);
       await tap(find.text('Receipts'));
       expect(find.text('New receipt'), findsWidgets);
       await tap(find.byKey(const ValueKey('account-action')));

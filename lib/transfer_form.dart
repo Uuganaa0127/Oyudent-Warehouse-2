@@ -1,21 +1,21 @@
 part of 'main.dart';
 
 /// POS-style picking uses a single source branch. Only the opposite branch
-/// can receive the goods. Create live orders in POS and edit returned orders
-/// from the sending branch's invoice details.
+/// can receive the goods. A connected transfer becomes a pending order; stock
+/// moves when that order is shipped.
 Future<WarehouseInvoice?> openTransfer(
   BuildContext context,
   Workspace w, {
   Item? selected,
   String initialBrand = '',
 }) async {
-  if (w.connected || w.invoices.hasRemote) {
+  if (w.connected ? w.remote == null || w.onlineBusy : w.invoices.hasRemote) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
           w.t(
-            'Transfers are recorded in POS. Open Transfers to view their invoices.',
-            'Шилжүүлгийг POS дээр бүртгэнэ. Шилжүүлэг цэснээс падаанаа харна уу.',
+            'Wait for the branch data to load, then try again.',
+            'Салбарын мэдээлэл ачаалж дуусахыг хүлээгээд дахин оролдоно уу.',
           ),
         ),
       ),
@@ -39,9 +39,12 @@ class _TransferForm extends StatefulWidget {
 }
 
 class _TransferEntry {
-  _TransferEntry(this.item)
+  _TransferEntry(this.item, {this.priced = false})
     : price = TextEditingController(text: '${item.price}');
   final Item item;
+
+  /// The server replaces a zero price with the stock price.
+  final bool priced;
   final controller = TextEditingController(text: '1');
   final TextEditingController price;
   int get units => int.tryParse(controller.text) ?? 0;
@@ -49,7 +52,9 @@ class _TransferEntry {
   bool get validUnits => units > 0 && units <= item.qty;
   bool get validPrice {
     final amount = unitPrice;
-    return amount != null && amount >= 0 && amount <= StockBook.maxPrice;
+    return amount != null &&
+        amount >= (priced ? 1 : 0) &&
+        amount <= StockBook.maxPrice;
   }
 
   bool get valid => validUnits && validPrice;
@@ -167,7 +172,7 @@ class _TransferState extends State<_TransferForm> {
       final rows = data['cart'] as Map;
       for (final item in w.items) {
         if (rows.containsKey(item.id)) {
-          cart[item.id] = _TransferEntry(item)
+          cart[item.id] = _TransferEntry(item, priced: w.connected)
             ..controller.text = rows[item.id]
             ..price.text = prices[item.id] ?? '${item.price}';
         }
@@ -178,7 +183,10 @@ class _TransferState extends State<_TransferForm> {
     final selected = widget.selected;
     if (selected != null && selected.branch == w.branch) {
       if (selected.qty > 0) {
-        cart.putIfAbsent(selected.id, () => _TransferEntry(selected));
+        cart.putIfAbsent(
+          selected.id,
+          () => _TransferEntry(selected, priced: w.connected),
+        );
         remember();
         cartTab = true;
       } else {
@@ -240,7 +248,7 @@ class _TransferState extends State<_TransferForm> {
       adjust(row, row.units + 1);
     } else {
       update(() {
-        cart[item.id] = _TransferEntry(item);
+        cart[item.id] = _TransferEntry(item, priced: w.connected);
         warning = '';
       });
     }
@@ -313,10 +321,10 @@ class _TransferState extends State<_TransferForm> {
     if (!valid) return;
     FocusScope.of(context).unfocus();
     try {
-      final next = w.invoices.prepareTransfer(
+      final next = (w.connected ? InvoiceBook() : w.invoices).prepareTransfer(
         stock: w.book,
         from: w.branch,
-        number: number.text,
+        number: w.connected ? null : number.text,
         invoiceDate: selectedDay,
         unitPrices: {
           for (final entry in cart.values) entry.item.id: entry.unitPrice!,
@@ -357,7 +365,66 @@ class _TransferState extends State<_TransferForm> {
     }
   }
 
+  // Repeating a request whose reply was lost must not create a second order.
+  final requestId = newRecordId();
+  bool sending = false, uncertain = false;
+
+  Future<void> send() async {
+    if (posted || sending || review == null) return;
+    setState(() => sending = true);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final number = await _savingOnline(
+        context,
+        w,
+        (source) => ConnectedActions(source).transfer(
+          [
+            for (final e in cart.values)
+              (item: e.item, quantity: e.units, price: e.unitPrice!),
+          ],
+          requestId: requestId,
+          day: selectedDay!,
+          note: note.text,
+        ),
+      );
+      posted = true;
+      w.saveDraft(draftKey, null);
+      w.commit();
+      if (!mounted) return;
+      Navigator.pop(context);
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            t(
+              'Transfer order $number created. Stock moves when it is shipped.',
+              '$number шилжүүлгийн захиалга үүслээ. Зарлага гаргахад үлдэгдэл шилжинэ.',
+            ),
+          ),
+        ),
+      );
+      unawaited(w.refreshInvoices());
+    } on InvoiceSignInExpired {
+      w.signOut();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        sending = false;
+        uncertain = e is! WarehouseApiException || e.uncertain;
+        warning = uncertain
+            ? t(
+                'The save is unconfirmed. Press Create order again: it will not be duplicated.',
+                'Хадгалалт баталгаажаагүй. “Захиалга үүсгэх”-ийг дахин дарна уу, давхардахгүй.',
+              )
+            : _submissionError(w, e);
+      });
+    }
+  }
+
   void post() {
+    if (w.connected) {
+      unawaited(send());
+      return;
+    }
     final draft = review;
     if (posted ||
         draft == null ||
@@ -706,7 +773,7 @@ class _TransferState extends State<_TransferForm> {
                     isDense: true,
                     errorText: e.validPrice
                         ? null
-                        : '0–${nf.format(StockBook.maxPrice)}',
+                        : '${e.priced ? 1 : 0}–${nf.format(StockBook.maxPrice)}',
                   ),
                   onChanged: (_) => update(() => warning = ''),
                 ),
@@ -762,34 +829,35 @@ class _TransferState extends State<_TransferForm> {
         spacing: 10,
         runSpacing: 14,
         children: [
-          SizedBox(
-            width: width,
-            child: TextField(
-              key: const ValueKey('transfer-number'),
-              controller: number,
-              style: txt(14, FontWeight.w600),
-              textInputAction: TextInputAction.next,
-              decoration: InputDecoration(
-                labelText: t('Invoice number', 'Падааны дугаар'),
-                hintText: automaticNumber,
-                floatingLabelBehavior: FloatingLabelBehavior.always,
-                suffixIcon: number.text == automaticNumber
-                    ? null
-                    : IconButton(
-                        icon: const Icon(Icons.refresh_rounded, size: 19),
-                        tooltip: t(
-                          'Use automatic number',
-                          'Автомат дугаар ашиглах',
+          if (!w.connected)
+            SizedBox(
+              width: width,
+              child: TextField(
+                key: const ValueKey('transfer-number'),
+                controller: number,
+                style: txt(14, FontWeight.w600),
+                textInputAction: TextInputAction.next,
+                decoration: InputDecoration(
+                  labelText: t('Invoice number', 'Падааны дугаар'),
+                  hintText: automaticNumber,
+                  floatingLabelBehavior: FloatingLabelBehavior.always,
+                  suffixIcon: number.text == automaticNumber
+                      ? null
+                      : IconButton(
+                          icon: const Icon(Icons.refresh_rounded, size: 19),
+                          tooltip: t(
+                            'Use automatic number',
+                            'Автомат дугаар ашиглах',
+                          ),
+                          onPressed: () => update(() {
+                            number.text = automaticNumber;
+                            warning = '';
+                          }),
                         ),
-                        onPressed: () => update(() {
-                          number.text = automaticNumber;
-                          warning = '';
-                        }),
-                      ),
+                ),
+                onChanged: (_) => update(() => warning = ''),
               ),
-              onChanged: (_) => update(() => warning = ''),
             ),
-          ),
           SizedBox(
             width: width,
             child: TextField(
@@ -855,7 +923,9 @@ class _TransferState extends State<_TransferForm> {
     key: const ValueKey('transfer-summary'),
     children: [
       Text(
-        '${invoice.number}  ·  ${date(invoice.time)}',
+        w.connected
+            ? date(invoice.time)
+            : '${invoice.number}  ·  ${date(invoice.time)}',
         style: txt(15, FontWeight.w700),
       ),
       gap(10),
@@ -863,10 +933,15 @@ class _TransferState extends State<_TransferForm> {
         padding: const EdgeInsets.all(13),
         decoration: BoxDecoration(color: soft, borderRadius: radius(10)),
         child: Text(
-          t(
-            'Confirm to deduct stock from ${w.branchName} and receive it at ${w.destination} in one invoice.',
-            'Баталгаажуулснаар ${w.branchName} салбараас хасаж, ${w.destination} салбарт нэг падаанаар орлогод авна.',
-          ),
+          w.connected
+              ? t(
+                  'Create a pending order from ${w.branchName} to ${w.destination}. Stock moves when the order is shipped.',
+                  '${w.branchName} салбараас ${w.destination} салбарт хүлээгдэж буй захиалга үүсгэнэ. Зарлага гаргахад үлдэгдэл шилжинэ.',
+                )
+              : t(
+                  'Confirm to deduct stock from ${w.branchName} and receive it at ${w.destination} in one invoice.',
+                  'Баталгаажуулснаар ${w.branchName} салбараас хасаж, ${w.destination} салбарт нэг падаанаар орлогод авна.',
+                ),
           style: txt(14, FontWeight.w500, indigo),
         ),
       ),
@@ -943,6 +1018,8 @@ class _TransferState extends State<_TransferForm> {
                         label(
                           invoice == null
                               ? t('New transfer', 'Шилжүүлэг хийх')
+                              : w.connected
+                              ? t('Review transfer', 'Шилжүүлэг шалгах')
                               : t(
                                   'Review ${invoice.number}',
                                   'Падаан ${invoice.number}',
@@ -1068,7 +1145,7 @@ class _TransferState extends State<_TransferForm> {
               padding: EdgeInsets.symmetric(horizontal: pad, vertical: 10),
               child: Row(
                 children: [
-                  if (invoice != null)
+                  if (invoice != null && !sending && !uncertain)
                     TextButton(
                       onPressed: () => update(() {
                         review = null;
@@ -1106,8 +1183,12 @@ class _TransferState extends State<_TransferForm> {
                   else
                     FilledButton(
                       key: const ValueKey('transfer-post'),
-                      onPressed: post,
-                      child: Text(t('Transfer', 'Шилжүүлэх')),
+                      onPressed: sending ? null : post,
+                      child: Text(
+                        w.connected
+                            ? t('Create order', 'Захиалга үүсгэх')
+                            : t('Transfer', 'Шилжүүлэх'),
+                      ),
                     ),
                 ],
               ),

@@ -33,6 +33,7 @@ class _ReceiptFormState extends State<_ReceiptForm> {
   @override
   void initState() {
     super.initState();
+    baseVersion = widget.pending?['version'] as int?;
     if (w.readerActive) status = aiStatus(model: w.readerModel);
     if (widget.variant != null) {
       draft.rows.first.select(widget.variant!, w.book, w.branch);
@@ -59,6 +60,7 @@ class _ReceiptFormState extends State<_ReceiptForm> {
   late final String draftKey = widget.incoming
       ? 'incoming:${w.branch.name}:${widget.pending?['id'] ?? 'new'}'
       : 'receipt:${w.branch.name}:${widget.variant?.id ?? 'new'}';
+  int? baseVersion;
   bool restoredDraft = false, finished = false, loadingDraft = false;
   bool uncertain = false;
   void _checkShelves() {
@@ -325,16 +327,19 @@ class _ReceiptFormState extends State<_ReceiptForm> {
     final now = DateTime.now();
     final record = {
       ...snapshot(),
-      'id': widget.pending?['id'] ?? now.microsecondsSinceEpoch.toString(),
+      'id': widget.pending?['id'] ?? newRecordId(),
       'branch': w.branch.name,
       'updated': now.toIso8601String(),
       'number': number.text.trim(),
+      // The version this form was opened with, so a newer edit is not lost.
+      if (baseVersion != null) ...{'version': baseVersion, 'changed': true},
     };
     finished = true;
     w.saveDraft(draftKey, null);
     w.arrivals.remove(widget.pending);
     w.arrivals.insert(0, record);
     w.commit();
+    unawaited(w.syncInbox());
     Navigator.pop(context);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -392,12 +397,15 @@ class _ReceiptFormState extends State<_ReceiptForm> {
       }
       finished = true;
       w.saveDraft(draftKey, null);
-      w.arrivals.remove(widget.pending);
+      w.closeArrival(widget.pending, 'received');
       if (!connected) w.book = next;
       w.learnReviewed(draft.rows);
       w.commit();
       Navigator.pop(context, inv);
-      if (connected) unawaited(w.refreshOnline());
+      if (connected) {
+        unawaited(w.syncInbox());
+        unawaited(w.refreshOnline());
+      }
     } on ArgumentError catch (e) {
       final msg = e.message.toString();
       final index = msg.split('-').last;

@@ -10,11 +10,17 @@ class ProductRequest {
     required this.branch,
     required List<String> photos,
     required this.time,
+    this.sent = false,
+    this.closed,
   }) : photos = List.unmodifiable(photos);
   final String id, name, note;
   final Branch branch;
   final List<String> photos;
   final DateTime time;
+
+  /// The server has the request. [closed] still has to be reported to it.
+  bool sent;
+  String? closed;
 
   ProductRequest.fromJson(Map<String, dynamic> json)
     : this(
@@ -24,6 +30,8 @@ class ProductRequest {
         branch: Branch.values.byName(json['branch']),
         photos: (json['photos'] as List).cast<String>(),
         time: DateTime.parse(json['time']),
+        sent: json['sent'] == true,
+        closed: json['closed'] as String?,
       );
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -32,6 +40,8 @@ class ProductRequest {
     'branch': branch.name,
     'photos': photos,
     'time': time.toIso8601String(),
+    if (sent) 'sent': true,
+    'closed': ?closed,
   };
 }
 
@@ -240,7 +250,7 @@ class _StockCountState extends State<StockCountPage> {
     w.requests.insert(
       0,
       ProductRequest(
-        id: 'request-${now.microsecondsSinceEpoch}',
+        id: newRecordId(),
         name: name.trim(),
         note: note.trim(),
         branch: branch,
@@ -249,6 +259,7 @@ class _StockCountState extends State<StockCountPage> {
       ),
     );
     w.commit();
+    unawaited(w.syncInbox());
     notify(
       t(
         'Request saved in Add product for ${w.branchName}.',
@@ -821,10 +832,15 @@ class _StockCountState extends State<StockCountPage> {
             gap(8),
             Text(
               w.connected
-                  ? t(
-                      'Register missing products here. Receive each lot before counting it. Photo requests are saved on this device.',
-                      'Бүртгэлгүй барааг энд нэмээд цувралыг орлогод авсны дараа тоолно. Зургийн хүсэлт энэ төхөөрөмжид хадгалагдана.',
-                    )
+                  ? w.inboxShared
+                        ? t(
+                            'Register missing products here. Receive each lot before counting it. Photo requests are shared with your branch.',
+                            'Бүртгэлгүй барааг энд нэмээд цувралыг орлогод авсны дараа тоолно. Зургийн хүсэлт салбарын бүх төхөөрөмжид харагдана.',
+                          )
+                        : t(
+                            'Register missing products here. Receive each lot before counting it. Photo requests are saved on this device.',
+                            'Бүртгэлгүй барааг энд нэмээд цувралыг орлогод авсны дараа тоолно. Зургийн хүсэлт энэ төхөөрөмжид хадгалагдана.',
+                          )
                   : t(
                       'Count each lot on its shelf. If a product is missing, send a photo for registration.',
                       'Цуврал бүрийг тавиураар нь тоолно. Бүртгэлгүй барааны зургийг хүсэлтээр илгээнэ үү.',

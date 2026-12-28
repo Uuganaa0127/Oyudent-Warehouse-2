@@ -29,6 +29,7 @@ import 'login_api.dart';
 import 'package:crypto/crypto.dart' show sha256;
 
 import 'warehouse_api.dart';
+import 'warehouse_api_branches.dart' show directorySite;
 import 'connected_warehouse.dart';
 import 'warehouse_ai.dart';
 import 'ai_approvals.dart';
@@ -70,6 +71,7 @@ part 'receipt_form.dart';
 part 'transfer_form.dart';
 part 'invoice_review.dart';
 part 'incoming.dart';
+part 'shared_inbox.dart';
 part 'brand_page.dart';
 part 'product_queue.dart';
 part 'brand_learning.dart';
@@ -229,6 +231,7 @@ class Workspace extends ChangeNotifier {
     refs = References();
     invoiceError = '';
     invoicesBusy = false;
+    inboxShared = false;
   }
 
   void chooseBranch(Branch next, {String? id}) {
@@ -294,6 +297,7 @@ class Workspace extends ChangeNotifier {
       refs = loaded.refs;
       _restorePlans();
       unawaited(refreshInvoices());
+      unawaited(syncInbox());
     } on InvoiceSignInExpired {
       if (generation == _generation) signOut();
     } catch (error) {
@@ -435,8 +439,14 @@ class Workspace extends ChangeNotifier {
   final List<Map<String, dynamic>> arrivals = [], translations = [];
   final List<Map<String, dynamic>> languageTerms = [];
   final Map<String, dynamic> _plans = {};
+  Iterable<Map<String, dynamic>> get incomingAll =>
+      arrivals.where((a) => a['branch'] == branch.name);
   List<Map<String, dynamic>> get incomingPending =>
-      arrivals.where((a) => a['branch'] == branch.name).toList();
+      incomingAll.where((a) => a['closed'] == null).toList();
+
+  /// The server keeps this branch's incoming invoices and product requests.
+  bool inboxShared = false;
+  bool _inboxBusy = false, _inboxAgain = false;
   Set<String> get reservedShelves {
     final result = <String>{};
     void read(Map data) {
@@ -521,8 +531,10 @@ class Workspace extends ChangeNotifier {
   String productModel = 'auto';
   String readerModel = 'auto';
   final List<ProductRequest> requests = [];
+  Iterable<ProductRequest> get requestsAll =>
+      requests.where((r) => r.branch == branch);
   List<ProductRequest> get pendingProducts =>
-      requests.where((r) => r.branch == branch).toList();
+      requestsAll.where((r) => r.closed == null).toList();
   List<CatalogOption> choices(String id) => refs.options(id, branch, book);
   List<String> get categories =>
       choices('category').map((v) => v.value).toList();

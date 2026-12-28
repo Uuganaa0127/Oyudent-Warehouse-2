@@ -242,6 +242,77 @@ class ConnectedActions {
         : saved['in_invoice_id'] ?? saved['inInvoiceId'] ?? saved['id'];
     return raw is String || raw is num ? raw.toString().trim() : '';
   }
+
+  /// Returns the order number the server assigned.
+  Future<String> transfer(
+    Iterable<({Item item, int quantity, int price})> lines, {
+    required String requestId,
+    required DateTime day,
+    required String note,
+  }) async {
+    final to = source.branch == Branch.oyudent
+        ? Branch.centech
+        : Branch.oyudent;
+    final buyers = {
+      for (final row in await source.api.companies())
+        if (directorySite('${row['name']}') == to) '${row['id']}',
+    };
+    if (buyers.length != 1) {
+      throw WarehouseApiException(
+        buyers.isEmpty ? 'The receiving company is not in the customer list.' : 'Several customers match the receiving company. Create this transfer in POS.',
+        buyers.isEmpty ? 'Хүлээн авах компани харилцагчийн жагсаалтад алга.' : 'Хүлээн авах компани давхар бүртгэлтэй байна. Шилжүүлгийг ПОС дээр хийнэ үү.',
+      );
+    }
+    final items = <String, WarehouseApiRow>{};
+    var total = 0;
+    for (final line in lines) {
+      final row = source.stockData(line.item);
+      String id(String key) => '${row[key] ?? ''}'.trim();
+      final product = source.productId(line.item.product);
+      final variant = source.variantId(line.item.spec);
+      final warehouse = source.warehouseIdForItem(line.item);
+      final receipt = id('in_invoice_id').isEmpty
+          ? id('inInvoiceId')
+          : id('in_invoice_id');
+      if ([product, variant, warehouse, receipt].any((v) => v.isEmpty)) {
+        throw _refreshNeeded;
+      }
+      total += line.price * line.quantity;
+      // One lot can sit on several shelves. The order knows only the lot.
+      final item = items.putIfAbsent(
+        jsonEncode([product, variant, warehouse, receipt, line.price]),
+        () => {
+          'productId': product,
+          'variantId': variant,
+          'warehouseId': warehouse,
+          'inInvoiceId': receipt,
+          'netUnitPrice': line.price,
+          'grossUnitPrice': line.price,
+          'quantity': 0,
+          'discount': 0,
+          'tax': 0,
+          'note': '',
+        },
+      );
+      item['quantity'] = (item['quantity'] as int) + line.quantity;
+    }
+    final date = day.toIso8601String().split('T').first;
+    return source.api.createTransfer(source.scope, {
+      'requestId': requestId,
+      'id': '',
+      'invoiceNumber': '',
+      'branchId': source.scope,
+      'companyId': buyers.single,
+      'isVat': false,
+      'tax': 0,
+      'discount': 0,
+      'invoiceDate': date,
+      'dueDate': date,
+      'total': total,
+      'note': note.trim(),
+      'items': items.values.toList(),
+    });
+  }
 }
 
 const _refreshNeeded = WarehouseApiException(

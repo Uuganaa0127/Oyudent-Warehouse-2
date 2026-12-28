@@ -1286,8 +1286,8 @@ class _PlanEditorState extends State<_PlanEditor> {
             widget.plan.codes.any((c) => !plan.codes.contains(c)))) {
       setState(
         () => error = widget.w.t(
-          'This server cannot delete shelf addresses.',
-          'Энэ серверээс тавиурыг устгах боломжгүй.',
+          'Close the editor and use Delete shelf on the map.',
+          'Засварыг хааж, зураглалын “Тавиур устгах” товчийг ашиглана уу.',
         ),
       );
       return;
@@ -2700,7 +2700,30 @@ class _LocationExplorerState extends State<_LocationExplorer> {
           if (edit == true && mounted) await editPlan();
           return;
         }
-        if (!await _confirmShelfRemoval(context, w, plan, rack) || !mounted) {
+        if (!await _confirmShelfRemoval(context, w, plan, rack) ||
+            !mounted ||
+            !context.mounted) {
+          return;
+        }
+        if (w.connected) {
+          final source = w.remote;
+          // The server numbers a rack's addresses without gaps: last one first.
+          final ids = [
+            for (final code in plan.levelCodes(rack).reversed)
+              source?.locationId(code) ?? '',
+          ];
+          final deleted = await _saveToServer(context, w, (api, branch) async {
+            if (ids.any((id) => id.isEmpty)) throw _refreshNeeded;
+            for (final id in ids) {
+              await api.deleteLocation(branch, id);
+            }
+          });
+          if (!mounted) return;
+          if (deleted) {
+            setState(resetFilter);
+          } else if (ids.length > 1 && w.connected) {
+            unawaited(w.refreshOnline());
+          }
           return;
         }
         await savePlan(plan.copy()..removeRack(rack));
@@ -2739,7 +2762,7 @@ class _LocationExplorerState extends State<_LocationExplorer> {
         children: [
           Expanded(child: shelfFilter),
           gap(6),
-          if (!w.connected)
+          if (!w.connected || canEditMap)
             Tooltip(
               message: selectedRack == null
                   ? t('Select a shelf first', 'Эхлээд тавиураа сонгоно уу')

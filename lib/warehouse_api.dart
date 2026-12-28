@@ -779,6 +779,125 @@ class WarehouseApi {
     }
   }
 
+  /// Removes one empty address and its place on the shared map.
+  Future<void> deleteLocation(String branch, String id) async {
+    try {
+      await _request(
+        http.Request(
+          'DELETE',
+          _uri('/warehouse/locations/${_segment(id)}', branch: branch),
+        ),
+        write: true,
+      );
+    } on WarehouseApiException catch (e) {
+      throw switch (e.statusCode) {
+        404 || 405 => const WarehouseApiException(
+          'This server cannot delete shelf addresses.',
+          'Энэ серверээс тавиурыг устгах боломжгүй.',
+          statusCode: 404,
+        ),
+        409 => const WarehouseApiException(
+          'The shelf still holds stock or is in an open count. Refresh and move its lots first.',
+          'Тавиур үлдэгдэлтэй эсвэл хүлээгдэж буй тооллогод орсон байна. Шинэчилж, барааг нь эхлээд шилжүүлнэ үү.',
+          statusCode: 409,
+        ),
+        _ => e,
+      };
+    }
+  }
+
+  Future<List<WarehouseApiRow>> _inbox(String path, String branch) async {
+    final data = (await _request(
+      http.Request('GET', _uri(path, branch: branch)),
+    ))['data'];
+    if (data is! Map) {
+      throw const WarehouseApiException(
+        'This server has no shared inbox.',
+        'Энэ серверт дундын жагсаалт алга.',
+        statusCode: 404,
+      );
+    }
+    return _rows(data['items']);
+  }
+
+  Future<List<WarehouseApiRow>> incoming(String branch) =>
+      _inbox('/warehouse/incoming', branch);
+
+  /// Returns the saved version. Version 0 creates the invoice.
+  Future<int> saveIncoming(
+    String branch, {
+    required String id,
+    required String number,
+    required String supplier,
+    required int version,
+    required WarehouseApiRow payload,
+  }) async {
+    final data = (await _post('/warehouse/incoming', branch, {
+      'id': _required(id),
+      'number': _required(number),
+      'supplier': supplier.trim(),
+      'version': version,
+      'payload': payload,
+    }))['data'];
+    if (data is! Map || data['version'] is! int) throw _uncertain;
+    return data['version'] as int;
+  }
+
+  Future<void> closeIncoming(String branch, String id, String status) => _post(
+    '/warehouse/incoming/${_segment(id)}/close',
+    branch,
+    {'status': status},
+  );
+
+  Future<List<WarehouseApiRow>> productRequests(String branch) =>
+      _inbox('/warehouse/product-requests', branch);
+
+  Future<WarehouseApiRow> productRequest(String branch, String id) async {
+    final data = (await _request(
+      http.Request(
+        'GET',
+        _uri('/warehouse/product-requests/${_segment(id)}', branch: branch),
+      ),
+    ))['data'];
+    if (data is! WarehouseApiRow || data['id'] != id) throw _malformed;
+    return data;
+  }
+
+  Future<void> saveProductRequest(
+    String branch, {
+    required String id,
+    required String name,
+    required String note,
+    required List<String> photos,
+  }) => _post('/warehouse/product-requests', branch, {
+    'id': _required(id),
+    'name': name,
+    'note': note,
+    'photos': photos,
+  }, seconds: 90);
+
+  Future<void> resolveProductRequest(String branch, String id, String status) =>
+      _post('/warehouse/product-requests/${_segment(id)}/resolve', branch, {
+        'status': status,
+      });
+
+  /// Creates a pending order for the sister company. Repeating the same
+  /// requestId returns the first order. Stock moves when the order is shipped.
+  Future<String> createTransfer(String branch, WarehouseApiRow payload) async {
+    if (_required(payload['branchId']) != _required(branch) ||
+        _rows(payload['items']).isEmpty) {
+      throw _invalid;
+    }
+    _required(payload['companyId']);
+    final id = _required(payload['requestId']);
+    final data = (await _post('/order/', null, payload))['data'];
+    final number = data is Map ? _text(data['invoiceNumber']) : '';
+    if (data is! Map || _text(data['id']) != id || number.isEmpty) {
+      throw _uncertain;
+    }
+    return number;
+  }
+
   Future<void> saveLayout(
     String branch,
     String warehouse,
