@@ -1,7 +1,8 @@
 part of 'main.dart';
 
 class _Sheet extends StatelessWidget {
-  const _Sheet({required this.title, required this.child});
+  const _Sheet({required this.title, required this.child, this.footer});
+  final Widget? footer;
   final String title;
   final Widget child;
   @override
@@ -49,6 +50,13 @@ class _Sheet extends StatelessWidget {
                 child: child,
               ),
             ),
+            if (footer != null) ...[
+              const Divider(height: 1, color: line),
+              Padding(
+                padding: EdgeInsets.symmetric(horizontal: pad, vertical: 10),
+                child: footer,
+              ),
+            ],
           ],
         ),
       ),
@@ -346,24 +354,33 @@ extension _Operations on _HomeState {
 
   Future<Item?> pick(ActionType type) async {
     var q = '';
+    final input = pickSearch..clear();
     return showDialog<Item>(
       context: context,
       builder: (c) => StatefulBuilder(
         builder: (c, refresh) {
-          final rows = w.items.where((i) => matches(i, q));
+          final rows = w.items.where((i) => matches(i, q)).toList();
           return _Sheet(
             title: '${w.action(type)}  ·  ${w.branchName}',
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 TextField(
+                  controller: input,
                   autofocus: MediaQuery.sizeOf(c).width > 640,
                   onChanged: (v) => refresh(() => q = v),
                   onSubmitted: (_) {
                     if (rows.length == 1) Navigator.pop(c, rows.first);
                   },
                   decoration: InputDecoration(
-                    prefixIcon: const Icon(Icons.search_rounded),
+                    prefixIcon: ProductScanButton(
+                      w: w,
+                      key: const ValueKey('pick-scan'),
+                      onCode: (code) {
+                        input.text = code;
+                        refresh(() => q = code);
+                      },
+                    ),
                     hintText: t(
                       'Search products, REF, lot or shelf',
                       'Бараа, REF, цуврал, тавиур хайх',
@@ -373,65 +390,77 @@ extension _Operations on _HomeState {
                 gap(12),
                 if (rows.isEmpty)
                   empty(t('No matching products', 'Бараа олдсонгүй')),
-                for (final i in rows)
-                  InkWell(
-                    key: ValueKey('pick-${i.id}'),
-                    onTap: () => Navigator.pop(c, i),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(vertical: 13),
-                      decoration: const BoxDecoration(
-                        border: Border(bottom: BorderSide(color: line)),
-                      ),
-                      child: Row(
-                        children: [
-                          itemIcon(i),
-                          gap(12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                WarehousePages(
+                  w: w,
+                  id: 'pick',
+                  rows: rows,
+                  resetKey: q,
+                  builder: (page) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (final i in page)
+                        InkWell(
+                          key: ValueKey('pick-${i.id}'),
+                          onTap: () => Navigator.pop(c, i),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(vertical: 13),
+                            decoration: const BoxDecoration(
+                              border: Border(bottom: BorderSide(color: line)),
+                            ),
+                            child: Row(
                               children: [
-                                label(
-                                  i.name,
-                                  weight: FontWeight.w700,
-                                  lines: 2,
-                                ),
-                                gap(3),
-                                label(
-                                  [
-                                    i.ref,
-                                    i.shelf,
-                                    if (i.lot.isNotEmpty) i.lot,
-                                  ].join('  ·  '),
-                                  color: muted,
-                                  size: 12,
-                                  lines: 2,
-                                ),
-                                if (i.variant.isNotEmpty)
-                                  label(
-                                    i.variant,
-                                    color: muted,
-                                    size: 12,
-                                    lines: 2,
+                                itemIcon(i),
+                                gap(12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      label(
+                                        i.name,
+                                        weight: FontWeight.w700,
+                                        lines: 2,
+                                      ),
+                                      gap(3),
+                                      label(
+                                        [
+                                          i.ref,
+                                          i.shelf,
+                                          if (i.lot.isNotEmpty) i.lot,
+                                        ].join('  ·  '),
+                                        color: muted,
+                                        size: 12,
+                                        lines: 2,
+                                      ),
+                                      if (i.variant.isNotEmpty)
+                                        label(
+                                          i.variant,
+                                          color: muted,
+                                          size: 12,
+                                          lines: 2,
+                                        ),
+                                    ],
                                   ),
+                                ),
+                                gap(8),
+                                label(
+                                  nf.format(i.qty),
+                                  weight: FontWeight.w700,
+                                  color: i.low ? amber : ink,
+                                ),
+                                gap(5),
+                                const Icon(
+                                  Icons.chevron_right_rounded,
+                                  color: muted,
+                                  size: 18,
+                                ),
                               ],
                             ),
                           ),
-                          gap(8),
-                          label(
-                            nf.format(i.qty),
-                            weight: FontWeight.w700,
-                            color: i.low ? amber : ink,
-                          ),
-                          gap(5),
-                          const Icon(
-                            Icons.chevron_right_rounded,
-                            color: muted,
-                            size: 18,
-                          ),
-                        ],
-                      ),
-                    ),
+                        ),
+                    ],
                   ),
+                ),
               ],
             ),
           );

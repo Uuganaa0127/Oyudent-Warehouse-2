@@ -12,6 +12,7 @@ class _CatalogPicker extends StatelessWidget {
     required this.value,
     required this.mn,
     required this.onChoose,
+    this.scanner,
     this.allowCustom = true,
     this.addLabel,
     this.onAddQuery,
@@ -20,6 +21,7 @@ class _CatalogPicker extends StatelessWidget {
   final String id, title, hint, value;
   final List<CatalogOption> options;
   final bool mn;
+  final Workspace? scanner;
   final bool allowCustom;
   final ValueChanged<String> onChoose;
   final String? addLabel;
@@ -104,7 +106,9 @@ class _CatalogMenuState extends State<_CatalogMenu> {
     ...field.options.where((o) => !field.isSelected(o.value)),
   ];
   static const rowHeight = 44.0;
-  int active = 0;
+  int active = 0, pageSize = 25, visibleStart = 0;
+  int get pageStart =>
+      math.min(active, math.max(results.length - 1, 0)) ~/ pageSize * pageSize;
   String get typed => query.text.trim();
   bool get canAdd => field.onAddQuery != null && field.addLabel != null;
   bool get canCreate =>
@@ -156,15 +160,17 @@ class _CatalogMenuState extends State<_CatalogMenu> {
       () => active = (active + (key == LogicalKeyboardKey.arrowDown ? 1 : -1))
           .clamp(0, count - 1),
     );
-    if (scroll.hasClients) {
+    // Resolve the viewport after crossing the first or last row of a page.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !scroll.hasClients) return;
       final position = scroll.position;
-      final top = active * rowHeight;
+      final top = (active - visibleStart) * rowHeight;
       final bottom = top + rowHeight - position.viewportDimension;
       final target = top < scroll.offset
           ? top
           : math.max(scroll.offset, bottom);
       scroll.jumpTo(target.clamp(0.0, position.maxScrollExtent));
-    }
+    });
     return KeyEventResult.handled;
   }
 
@@ -213,6 +219,12 @@ class _CatalogMenuState extends State<_CatalogMenu> {
   }
 
   Widget menu(double maxHeight) {
+    final paged = results.length > math.min(pageSize, 25) && maxHeight >= 300;
+    final offset = paged ? pageStart : 0;
+    visibleStart = offset;
+    final length = paged
+        ? math.min(pageSize, results.length - offset)
+        : results.length;
     return ConstrainedBox(
       constraints: BoxConstraints(maxHeight: maxHeight),
       child: Material(
@@ -256,11 +268,21 @@ class _CatalogMenuState extends State<_CatalogMenu> {
                   ),
                   hintStyle: txt(14, FontWeight.w400, muted),
                   contentPadding: const EdgeInsets.symmetric(vertical: 13),
-                  prefixIcon: const Icon(
-                    Icons.search_rounded,
-                    size: 20,
-                    color: indigo,
-                  ),
+                  prefixIcon: field.scanner == null
+                      ? const Icon(
+                          Icons.search_rounded,
+                          size: 20,
+                          color: indigo,
+                        )
+                      : ProductScanButton(
+                          w: field.scanner!,
+                          key: ValueKey('scan-${field.id}'),
+                          onCode: (code) {
+                            query.text = code;
+                            filter(code);
+                            focus.requestFocus();
+                          },
+                        ),
                   suffixIcon: IconButton(
                     tooltip: query.text.isEmpty
                         ? t('Close', 'Хаах')
@@ -279,6 +301,22 @@ class _CatalogMenuState extends State<_CatalogMenu> {
                 ),
               ),
             ),
+            if (paged)
+              _PageControls(
+                id: 'picker-${field.id}',
+                t: t,
+                start: offset,
+                size: pageSize,
+                total: results.length,
+                onChange: (value, newSize) {
+                  setState(() {
+                    pageSize = newSize;
+                    active = value ~/ newSize * newSize;
+                  });
+                  if (scroll.hasClients) scroll.jumpTo(0);
+                  focus.requestFocus();
+                },
+              ),
             if (results.isEmpty && !canCreate && maxHeight >= 180)
               Padding(
                 padding: const EdgeInsets.all(12),
@@ -299,9 +337,9 @@ class _CatalogMenuState extends State<_CatalogMenu> {
                     controller: scroll,
                     itemExtent: rowHeight,
                     itemCount:
-                        results.length +
+                        length +
                         ((canCreate || canAdd) && maxHeight < 180 ? 1 : 0),
-                    itemBuilder: row,
+                    itemBuilder: (c, i) => row(c, i + offset),
                   ),
                 ),
               ),

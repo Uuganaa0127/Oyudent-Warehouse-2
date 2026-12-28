@@ -203,6 +203,7 @@ class Item {
     required this.price,
     required this._minimum,
     required this.expiry,
+    this.lotSaleNet,
     this._qty = 0,
   });
 
@@ -215,6 +216,7 @@ class Item {
   int _minimum;
   int get minimum => _minimum;
   final DateTime? expiry;
+  final num? lotSaleNet;
   int _qty;
 
   Product get product => spec.product;
@@ -241,6 +243,7 @@ class Item {
         shelf: json['shelf'] as String,
         lot: json['lot'] as String,
         price: json['price'] as int,
+        lotSaleNet: json['lotSaleNet'] as num?,
         qty: json['qty'] as int,
         minimum: json['minimum'] as int,
         expiry: json['expiry'] == null
@@ -255,6 +258,7 @@ class Item {
     'shelf': shelf,
     'lot': lot,
     'price': price,
+    if (lotSaleNet != null) 'lotSaleNet': lotSaleNet,
     'qty': qty,
     'minimum': minimum,
     'expiry': expiry?.toIso8601String(),
@@ -590,6 +594,34 @@ class StockBook {
     return _createVariant(branch, product, input);
   }
 
+  /// A balance can arrive before its catalog barcode. Keep existing references
+  /// and object identity, and never assign a code owned by another variant.
+  void fillMissingBarcodes(Map<String, String> byVariantId) {
+    final owners = <String, String?>{};
+    for (final v in variants) {
+      for (final raw in [
+        v.ref,
+        v.barcode,
+        ...v._formerCodes,
+        if (v.barcode.isEmpty) byVariantId[v.id] ?? '',
+      ]) {
+        final code = _key(raw);
+        if (code.isEmpty) continue;
+        owners.update(
+          code,
+          (id) => id == v.id ? id : null,
+          ifAbsent: () => v.id,
+        );
+      }
+    }
+    for (final v in variants) {
+      final code = byVariantId[v.id]?.trim();
+      if (v.barcode.isEmpty && code != null && owners[_key(code)] == v.id) {
+        v._barcode = code;
+      }
+    }
+  }
+
   /// Validate first so an invalid edit cannot partially rename an existing
   /// variant or alter stock. Prior labels are kept out of future allocations.
   Variant updateCatalogVariant({
@@ -710,6 +742,7 @@ class StockBook {
     required int price,
     required int minimum,
     DateTime? expiry,
+    num? lotSaleNet,
   }) {
     if (!variants.contains(spec)) throw ArgumentError('Unknown variant.');
     return _createLot(
@@ -720,6 +753,7 @@ class StockBook {
       price: price,
       minimum: minimum,
       expiry: expiry,
+      lotSaleNet: lotSaleNet,
     );
   }
 
@@ -781,6 +815,7 @@ class StockBook {
     required int price,
     required int minimum,
     DateTime? expiry,
+    num? lotSaleNet,
   }) {
     if (shelf.trim().isEmpty) throw ArgumentError('Shelf is required.');
     _checkRange(price, 'price', 0, maxPrice);
@@ -805,6 +840,7 @@ class StockBook {
       shelf: shelf.trim(),
       lot: lot.trim(),
       price: price,
+      lotSaleNet: lotSaleNet,
       minimum: minimum,
       expiry: expiry == null
           ? null

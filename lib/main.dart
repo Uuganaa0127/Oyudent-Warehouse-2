@@ -22,6 +22,7 @@ import 'label_export_io.dart'
 import 'catalog_options.dart';
 import 'invoices.dart';
 import 'receipt_revision.dart';
+import 'receipt_links.dart';
 import 'local_receipt_edit.dart';
 import 'transfer_revision.dart';
 import 'login_api.dart';
@@ -32,7 +33,6 @@ import 'warehouse_api.dart';
 import 'warehouse_api_branches.dart' show directorySite;
 import 'connected_warehouse.dart';
 import 'warehouse_ai.dart';
-import 'ai_approvals.dart';
 
 import 'package:http/http.dart' as http;
 
@@ -47,7 +47,11 @@ import 'warehouse_art.dart';
 import 'chart.dart';
 
 part 'design.dart';
+part 'pagination.dart';
+part 'date_input.dart';
+part 'product_scan.dart';
 part 'login_page.dart';
+part 'ai_approvals.dart';
 part 'approved_import.dart';
 part 'connected_actions.dart';
 part 'connected_controls.dart';
@@ -62,6 +66,8 @@ part 'catalog_picker.dart';
 part 'photos.dart';
 part 'labels.dart';
 part 'count_page.dart';
+part 'count_lot_picker.dart';
+part 'count_receipts.dart';
 part 'count_batches.dart';
 part 'product_list.dart';
 part 'locations.dart';
@@ -78,7 +84,7 @@ part 'brand_learning.dart';
 part 'local_drafts.dart';
 part 'references.dart';
 
-const demoVersion = '0.4.12';
+const demoVersion = '0.4.14';
 const vatPercent = 10;
 int withVat(int net) => (net * (100 + vatPercent) + 50) ~/ 100;
 int withoutVat(int gross) =>

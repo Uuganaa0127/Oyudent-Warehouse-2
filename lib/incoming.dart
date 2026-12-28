@@ -180,7 +180,7 @@ class _IncomingPageState extends State<_IncomingPage> {
                   children: [
                     label(invoice['number'], weight: FontWeight.w800, size: 16),
                     label(
-                      '${invoice['supplier']}  ·  ${date(DateTime.tryParse(invoice['updated']))}',
+                      '${invoice['supplier']}  ·  ${invoice['invoiceDate'] ?? date(DateTime.tryParse(invoice['updated']))}',
                       size: 13,
                       color: muted,
                       lines: 2,
@@ -201,7 +201,16 @@ class _IncomingPageState extends State<_IncomingPage> {
             ],
           ),
           const Divider(height: 24),
-          for (final r in rows) linePreview(r),
+          WarehousePages(
+            w: w,
+            id: 'incoming-lines-${invoice['id']}',
+            rows: rows,
+            resetKey: invoice['id'],
+            builder: (page) => Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [for (final r in page) linePreview(r)],
+            ),
+          ),
           gap(8),
           Wrap(
             alignment: WrapAlignment.spaceBetween,
@@ -347,7 +356,12 @@ class _IncomingPageState extends State<_IncomingPage> {
         ),
         gap(10),
         Text(
-          w.connected
+          w.connected && w.inboxShared
+              ? t(
+                  'Saved invoices sync across ${w.branchName} devices. Confirm a delivery to update stock.',
+                  'Хадгалсан падаан ${w.branchName} салбарын төхөөрөмжүүдэд харагдана. Барааг хүлээн авч баталгаажуулахад үлдэгдэл нэмэгдэнэ.',
+                )
+              : w.connected
               ? t(
                   'Incoming invoices are saved on this device. Confirm a delivery to send it to ${w.branchName} and update stock.',
                   'Ирэх падаан энэ төхөөрөмжид хадгалагдана. Бараа ирэхэд баталгаажуулж ${w.branchName} салбарын үлдэгдэлд нэмнэ.',
@@ -375,7 +389,14 @@ class _IncomingPageState extends State<_IncomingPage> {
                 'Invoice, brand, REF or lot',
                 'Падаан, брэнд, REF, цуврал',
               ),
-              prefixIcon: const Icon(Icons.search_rounded),
+              prefixIcon: ProductScanButton(
+                w: w,
+                key: const ValueKey('pending-scan'),
+                onCode: (v) {
+                  input.text = v;
+                  setState(() => search = v.trim().toLowerCase());
+                },
+              ),
               suffixIcon: search.isEmpty
                   ? null
                   : IconButton(
@@ -428,7 +449,18 @@ class _IncomingPageState extends State<_IncomingPage> {
               ],
             ),
           ),
-        for (final invoice in shown) ...[document(invoice), gap(12)],
+        WarehousePages(
+          w: w,
+          id: 'incoming',
+          rows: shown,
+          resetKey: (search, brand),
+          builder: (page) => Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final invoice in page) ...[document(invoice), gap(12)],
+            ],
+          ),
+        ),
       ],
     );
   }

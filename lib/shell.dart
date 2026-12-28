@@ -66,17 +66,18 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
   _Page section = _Page.overview;
   _Filter filter = _Filter.all;
   String query = '', category = '', catalogBrand = '';
-  String? openProduct, countTarget;
+  String? openProduct, countTarget, countVariant;
   void countStock([String? id]) {
     go(_Page.count, _Filter.all, id);
   }
 
   ActionType? historyFilter;
   _ActivityKind activityFilter = _ActivityKind.all;
-  int activityLimit = 30;
+
   final search = TextEditingController();
   final focus = FocusNode();
   final historySearch = TextEditingController();
+  final pickSearch = TextEditingController();
 
   @override
   void dispose() {
@@ -86,6 +87,7 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
     search.dispose();
     focus.dispose();
     historySearch.dispose();
+    pickSearch.dispose();
     super.dispose();
   }
 
@@ -94,7 +96,12 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
     if (scroll.hasClients) scroll.jumpTo(0);
   }
 
-  void go(_Page page, [_Filter f = _Filter.all, String? target]) {
+  void go(
+    _Page page, [
+    _Filter f = _Filter.all,
+    String? target,
+    String? variantId,
+  ]) {
     focus.unfocus();
     if (scaffold.currentState?.isDrawerOpen ?? false) {
       scaffold.currentState!.closeDrawer();
@@ -102,6 +109,7 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
     setState(() {
       section = page;
       countTarget = target;
+      countVariant = variantId;
       openProduct = null;
       query = '';
       category = '';
@@ -109,7 +117,7 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
       filter = f;
       historyFilter = null;
       activityFilter = _ActivityKind.all;
-      activityLimit = 30;
+
       search.clear();
       historySearch.clear();
     });
@@ -434,7 +442,14 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
           'Search products, REF, lot or shelf',
           'Бараа, REF, цуврал, тавиур хайх',
         ),
-        prefixIcon: const Icon(Icons.search_rounded, size: 22, color: muted),
+        prefixIcon: ProductScanButton(
+          key: const ValueKey('catalog-scan'),
+          w: w,
+          onCode: (v) {
+            search.text = v;
+            searchFor(v);
+          },
+        ),
         suffixIcon: search.text.isNotEmpty
             ? IconButton(
                 onPressed: () {
@@ -654,22 +669,30 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
   ) {
     final groups = rows.toList(growable: false);
     final mobile = MediaQuery.sizeOf(context).width < 930;
-    return ListView.builder(
-      controller: scroll,
-      padding: EdgeInsets.only(top: mobile ? 15 : 24, bottom: 30),
-      itemCount: groups.length + 1,
-      itemBuilder: (context, index) => Center(
-        child: SizedBox(
-          width: width,
-          child: index == 0
-              ? Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (mobile) ...[searchBar(true), gap(14)],
-                    header,
-                  ],
-                )
-              : buildRow(groups[index - 1]),
+    return WarehousePages<T>(
+      w: w,
+      id: section.name,
+      rows: groups,
+      resetKey: (section, query, filter, category, catalogBrand),
+      bounded: true,
+      scrollController: scroll,
+      builder: (page) => ListView.builder(
+        controller: scroll,
+        padding: EdgeInsets.only(top: mobile ? 15 : 24, bottom: 30),
+        itemCount: page.length + 1,
+        itemBuilder: (context, index) => Center(
+          child: SizedBox(
+            width: width,
+            child: index == 0
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (mobile) ...[searchBar(true), gap(14)],
+                      header,
+                    ],
+                  )
+                : buildRow(page[index - 1]),
+          ),
         ),
       ),
     );
@@ -709,9 +732,15 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
         _Page.products => allProducts(inside),
         _Page.locations => locationsPage(),
         _Page.count => StockCountPage(
-          key: ValueKey((w.branch, w.branchIds[w.branch], countTarget)),
+          key: ValueKey((
+            w.branch,
+            w.branchIds[w.branch],
+            countTarget,
+            countVariant,
+          )),
           w: w,
           initialId: countTarget,
+          initialVariantId: countVariant,
         ),
       };
       if (section == _Page.inventory || section == _Page.products) return page;

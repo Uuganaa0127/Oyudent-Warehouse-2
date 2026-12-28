@@ -11,7 +11,7 @@ class _AiEntryState extends State<_AiEntry> {
   bool busy = false;
   Workspace get w => widget.w;
   Future<void> review() async {
-    final row = await chooseApproval(context, mn: w.mn);
+    final row = await chooseApproval(context, w);
     if (row == null || !mounted) return;
     final images = row['images'] as Map<String, String>;
     final ready = <String, String>{};

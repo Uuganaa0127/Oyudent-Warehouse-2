@@ -271,70 +271,82 @@ extension _ProductQueue on _BrandAssistantState {
             ],
           ),
         ),
-      for (final row in queue) ...[
-        Panel(
-          pad: 12,
-          onTap: idle ? () => openRecord(row) : null,
-          Row(
-            children: [
-              if ((row['photos'] as List? ?? []).isNotEmpty)
-                _Photo(row['photos'][0], size: 54)
-              else
-                tileIcon(Icons.inventory_2_outlined, indigo),
-              gap(12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+      WarehousePages(
+        w: w,
+        id: 'queue',
+        rows: queue,
+        resetKey: w.branch,
+        builder: (page) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final row in page) ...[
+              Panel(
+                pad: 12,
+                onTap: idle ? () => openRecord(row) : null,
+                Row(
                   children: [
-                    label(
-                      row['title'] ?? '',
-                      lines: 2,
-                      weight: FontWeight.w700,
-                    ),
-                    gap(4),
-                    Text(
-                      [row['brand'], row['ref'], row['mnName']]
-                          .whereType<String>()
-                          .where((v) => v.isNotEmpty)
-                          .join(' · '),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: txt(12, FontWeight.w400, muted),
-                    ),
-                    if (row['reviewed'] == true)
-                      label(
-                        t('Translation approved', 'Орчуулга батлагдсан'),
-                        size: 12,
-                        color: teal,
+                    if ((row['photos'] as List? ?? []).isNotEmpty)
+                      _Photo(row['photos'][0], size: 54)
+                    else
+                      tileIcon(Icons.inventory_2_outlined, indigo),
+                    gap(12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          label(
+                            row['title'] ?? '',
+                            lines: 2,
+                            weight: FontWeight.w700,
+                          ),
+                          gap(4),
+                          Text(
+                            [row['brand'], row['ref'], row['mnName']]
+                                .whereType<String>()
+                                .where((v) => v.isNotEmpty)
+                                .join(' · '),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: txt(12, FontWeight.w400, muted),
+                          ),
+                          if (row['reviewed'] == true)
+                            label(
+                              t('Translation approved', 'Орчуулга батлагдсан'),
+                              size: 12,
+                              color: teal,
+                            ),
+                        ],
                       ),
+                    ),
+                    IconButton(
+                      tooltip: t('Remove draft', 'Ноорог хасах'),
+                      onPressed: !idle
+                          ? null
+                          : () async {
+                              if (!await _confirmDiscard(context, w) ||
+                                  !mounted) {
+                                return;
+                              }
+                              rebuild(() {
+                                queue.remove(row);
+                                if (activeId == row['id']) {
+                                  activeId = null;
+                                  clearReview();
+                                }
+                              });
+                              persistQueue();
+                              changed();
+                            },
+                      icon: const Icon(Icons.close_rounded, size: 18),
+                    ),
                   ],
                 ),
               ),
-              IconButton(
-                tooltip: t('Remove draft', 'Ноорог хасах'),
-                onPressed: !idle
-                    ? null
-                    : () async {
-                        if (!await _confirmDiscard(context, w) || !mounted) {
-                          return;
-                        }
-                        rebuild(() {
-                          queue.remove(row);
-                          if (activeId == row['id']) {
-                            activeId = null;
-                            clearReview();
-                          }
-                        });
-                        persistQueue();
-                        changed();
-                      },
-                icon: const Icon(Icons.close_rounded, size: 18),
-              ),
+              gap(10),
             ],
-          ),
+          ],
         ),
-        gap(10),
-      ],
+      ),
       if (warehouseAiAvailable) _AiEntry(w),
     ],
   );

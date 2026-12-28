@@ -162,6 +162,10 @@ class ConnectedWarehouse {
             _read(d, 'in_invoice_id inInvoiceId') ==
                 _read(r, 'in_invoice_id inInvoiceId invoice_id')) {
           r['unit_cost'] = d['unit_cost'];
+          const netKeys = 'net_unit_price netUnitPrice';
+          if (_read(r, netKeys).isEmpty && _read(d, netKeys).isNotEmpty) {
+            r['net_unit_price'] = _read(d, netKeys);
+          }
         }
       }
       if (balances.any(missingCost)) {
@@ -373,12 +377,17 @@ class ConnectedStock {
   Future<void> _loadProductVariants(Product product) async {
     final rows = await api.variants(scope, productId: product.id);
     final added = <String>[];
+    final barcodes = <String, String>{};
     for (final row in rows) {
       final pair = (product.id, row['id'] as String);
       final exists = _byPair.containsKey(pair);
       _variant(product.id, row);
       final key = _byPair[pair];
       if (!exists && key != null) added.add(key);
+      if (exists && key != null) {
+        final code = _read(row, 'barCode barcode bar_code');
+        if (code.isNotEmpty) barcodes[key] = code;
+      }
     }
     // Receipt lines and lots retain their original objects and references.
     if (added.isNotEmpty) {
@@ -388,6 +397,7 @@ class ConnectedStock {
       );
       book.variants.addAll(variants.map((v) => Variant.fromJson(v, product)));
     }
+    if (barcodes.isNotEmpty) book.fillMissingBarcodes(barcodes);
     _listedProducts.add(product.id);
   }
 
@@ -458,6 +468,16 @@ class ConnectedStock {
   WarehouseApiRow variantData(Variant variant) =>
       Map.of(_variants[variant.id] ?? {});
   WarehouseApiRow stockData(Item item) => Map.of(_stocks[item.id] ?? {});
+
+  // Received lots can have different selling prices for the same variant.
+  // Preserve an explicit zero and fractional MNT. Missing is not a free item.
+  num? netSalePrice(Variant variant, [Item? item]) {
+    const keys = 'net_unit_price netUnitPrice sale_price salePrice';
+    final lot = item == null ? '' : _read(_stocks[item.id], keys);
+    final raw = lot.isEmpty ? _read(_variants[variant.id], keys) : lot;
+    final value = num.tryParse(raw);
+    return value != null && value.isFinite && value >= 0 ? value : null;
+  }
 
   String _referenceName(_Row row) => _read(
     row,

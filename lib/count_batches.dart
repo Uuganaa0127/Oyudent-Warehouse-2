@@ -15,6 +15,10 @@ class CountEntry {
     this.destinationLocationId,
     required this.lot,
     required this.expiry,
+    this.observedLot,
+    this.observedExpiry,
+    this.netPrice,
+    this.originalNetPrice,
     required this.price,
     required this.minimum,
     required this.before,
@@ -32,6 +36,27 @@ class CountEntry {
   bool get shelfChanged => !Locations.same(previousShelf, shelf);
   final String? itemId;
   final DateTime? expiry;
+
+  // Keep receipt identity and unit cost immutable for freshness checks.
+  // An empty observed date explicitly records a package without an expiry.
+  final String? observedLot, observedExpiry;
+  final num? netPrice, originalNetPrice;
+  String get reportLot => observedLot ?? lot;
+  String get reportExpiry => observedExpiry ?? receiptDay(expiry);
+  bool get detailsChanged =>
+      observedLot != null ||
+      observedExpiry != null ||
+      (netPrice != null && netPrice != originalNetPrice && itemId != null);
+
+  // The count API accepts expiry on the stock line and notes per placement.
+  // A price or lot discrepancy must never change which stock is counted.
+  String get reportNote => [
+    if (observedLot != null) 'LOT: $observedLot',
+    if (observedExpiry == '') 'Expiry: —',
+    if (netPrice != null && netPrice != originalNetPrice)
+      'Sale excl. VAT: ${receiptDecimal(netPrice!)} MNT',
+    if (note.trim().isNotEmpty) note.trim(),
+  ].join(' · ');
   final DateTime time;
   final int price, minimum, before, previousMinimum, movements, quantity;
   int get delta => quantity - before;
@@ -47,6 +72,10 @@ class CountEntry {
         previousLocationId: j['previousLocationId'],
         destinationLocationId: j['destinationLocationId'],
         lot: j['lot'],
+        observedLot: j['observedLot'],
+        observedExpiry: j['observedExpiry'],
+        netPrice: j['netPrice'],
+        originalNetPrice: j['originalNetPrice'],
         expiry: j['expiry'] == null ? null : DateTime.parse(j['expiry']),
         time: DateTime.parse(j['time']),
         price: j['price'],
@@ -69,6 +98,10 @@ class CountEntry {
     if (destinationLocationId != null)
       'destinationLocationId': destinationLocationId,
     'lot': lot,
+    if (observedLot != null) 'observedLot': observedLot,
+    if (observedExpiry != null) 'observedExpiry': observedExpiry,
+    if (netPrice != null) 'netPrice': netPrice,
+    if (originalNetPrice != null) 'originalNetPrice': originalNetPrice,
     'expiry': expiry?.toIso8601String(),
     'time': time.toIso8601String(),
     'price': price,
@@ -230,6 +263,7 @@ class CountBatches {
                 price: e.price,
                 minimum: e.minimum,
                 expiry: e.expiry,
+                lotSaleNet: e.netPrice,
               )
             : book.item(e.itemId!);
         if (e.shelfChanged) book.setShelf(row, e.shelf);
@@ -324,13 +358,15 @@ class CountBatches {
       if (lines.any(
         (e) =>
             e.expiry != first.expiry ||
+            e.reportExpiry != first.reportExpiry ||
+            e.reportLot != first.reportLot ||
             e.variantId != first.variantId ||
             e.lot != first.lot,
       )) {
         throw StateError(
           w.t(
-            'Lot details differ between shelves. Refresh and recount.',
-            'Тавиуруудын цувралын мэдээлэл зөрлөө. Шинэчилж дахин тоолно уу.',
+            'Use the same lot number and expiry for all shelves of this stock.',
+            'Энэ цувралын дугаар болон хугацааг бүх тавиур дээр ижил оруулна уу.',
           ),
         );
       }
@@ -364,7 +400,7 @@ class CountBatches {
         placement(original)['expected'] = line.before;
         final destination = placement(target);
         destination['counted'] = line.quantity;
-        if (line.note.trim().isNotEmpty) destination['note'] = line.note.trim();
+        if (line.reportNote.isNotEmpty) destination['note'] = line.reportNote;
       }
       final at = lines
           .map((e) => e.time)
@@ -374,8 +410,8 @@ class CountBatches {
         'placements': placements.values.toList(),
         'expected': lines.fold<int>(0, (n, e) => n + e.before),
         'counted': lines.fold<int>(0, (n, e) => n + e.quantity),
-        if (first.expiry != null)
-          'expiration_date': DateFormat('yyyy-MM-dd').format(first.expiry!),
+        if (first.reportExpiry.isNotEmpty)
+          'expiration_date': first.reportExpiry,
         'at': at.toUtc().toIso8601String(),
       });
     }
@@ -436,6 +472,19 @@ class CountBatches {
           'Бараа, өртөг, тоогоо шалгана уу.',
         );
       }
+      if ((e.netPrice != null &&
+              (!e.netPrice!.isFinite ||
+                  e.netPrice! < 0 ||
+                  e.netPrice! > StockBook.maxPrice)) ||
+          (e.observedExpiry != null &&
+              e.observedExpiry != '' &&
+              _invoiceDay(e.observedExpiry!) == null) ||
+          (e.observedLot != null && e.observedLot!.trim().isEmpty)) {
+        invalid(
+          'Check the lot, expiry and sale price.',
+          'Цуврал, дуусах хугацаа, борлуулалтын үнийг шалгана уу.',
+        );
+      }
       if (e.itemId != null) {
         final i = items[e.itemId];
         if (i == null ||
@@ -447,6 +496,8 @@ class CountBatches {
             i.lot != e.lot ||
             i.expiry != e.expiry ||
             i.price != e.price ||
+            (e.netPrice != null &&
+                e.originalNetPrice != _countNet(w, i.spec, i)) ||
             i.minimum != e.previousMinimum ||
             i.qty != e.before ||
             (revisions[i.id] ?? 0) != e.movements) {

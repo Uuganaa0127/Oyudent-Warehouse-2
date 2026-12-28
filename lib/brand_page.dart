@@ -748,6 +748,15 @@ class _BrandAssistantState extends State<_BrandAssistant> {
         minLines: lines,
         maxLines: lines == 1 ? 1 : 5,
         decoration: InputDecoration(
+          prefixIcon: key == 'query' || key == 'agent'
+              ? ProductScanButton(
+                  w: w,
+                  enabled: idle,
+                  key: ValueKey('brand-scan-$key'),
+                  onCode: (code) =>
+                      setState(() => fields.field(key).text = code),
+                )
+              : null,
           labelText: caption,
           hintText: hint,
           alignLabelWithHint: lines > 1,
@@ -1117,42 +1126,58 @@ class _BrandAssistantState extends State<_BrandAssistant> {
         ],
       ),
       gap(10),
-      for (final item in results) ...[
-        Panel(
-          pad: 10,
-          onTap: idle ? () => inspect(item.url) : null,
-          Row(
-            children: [
-              Checkbox(
-                value: chosenUrls.contains(item.url),
-                onChanged: idle
-                    ? (checked) => setState(() {
-                        if (checked == true) {
-                          chosenUrls.add(item.url);
-                        } else {
-                          chosenUrls.remove(item.url);
-                        }
-                      })
-                    : null,
-              ),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+      WarehousePages(
+        w: w,
+        id: 'brand-results',
+        rows: results,
+        resetKey: value('query'),
+        builder: (page) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final item in page) ...[
+              Panel(
+                pad: 10,
+                onTap: idle ? () => inspect(item.url) : null,
+                Row(
                   children: [
-                    label(item.title, weight: FontWeight.w600, lines: 2),
-                    gap(4),
-                    label(item.url, size: 12, color: indigo, lines: 2),
-                    if (item.snippet.isNotEmpty)
-                      label(item.snippet, size: 12, color: muted, lines: 2),
+                    Checkbox(
+                      value: chosenUrls.contains(item.url),
+                      onChanged: idle
+                          ? (checked) => setState(() {
+                              if (checked == true) {
+                                chosenUrls.add(item.url);
+                              } else {
+                                chosenUrls.remove(item.url);
+                              }
+                            })
+                          : null,
+                    ),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          label(item.title, weight: FontWeight.w600, lines: 2),
+                          gap(4),
+                          label(item.url, size: 12, color: indigo, lines: 2),
+                          if (item.snippet.isNotEmpty)
+                            label(
+                              item.snippet,
+                              size: 12,
+                              color: muted,
+                              lines: 2,
+                            ),
+                        ],
+                      ),
+                    ),
+                    const Icon(Icons.chevron_right_rounded, color: muted),
                   ],
                 ),
               ),
-              const Icon(Icons.chevron_right_rounded, color: muted),
+              gap(8),
             ],
-          ),
+          ],
         ),
-        gap(8),
-      ],
+      ),
     ],
     if (nextCatalogue.isNotEmpty)
       OutlinedButton.icon(

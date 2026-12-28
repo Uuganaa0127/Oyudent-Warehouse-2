@@ -22,6 +22,8 @@ class _ReceiptFormState extends State<_ReceiptForm> {
   String t(String en, String mn) => w.t(en, mn);
   ReceiptDraft draft = ReceiptDraft()..rows.add(ReceiptRow());
   final number = TextEditingController();
+  final today = receiptDay(DateTime.now());
+  late String invoiceDay = today;
   final area = ScrollController();
   String brand = '';
   Future<String>? status;
@@ -90,6 +92,7 @@ class _ReceiptFormState extends State<_ReceiptForm> {
     'raw': raw,
     'text': original.text,
     'number': number.text,
+    'invoiceDate': invoiceDay,
     'supplier': receiptSupplier,
     'rows': [
       for (final r in draft.rows)
@@ -138,6 +141,7 @@ class _ReceiptFormState extends State<_ReceiptForm> {
   void loadSnapshot(Map data) {
     draft = ReceiptDraft();
     number.text = draft.number = data['number'] ?? '';
+    invoiceDay = data['invoiceDate'] ?? today;
     draft.supplier = data['printedSupplier'] ?? data['supplier'] ?? '';
     draft.manufacturer = data['manufacturer'] ?? '';
     brand =
@@ -186,6 +190,7 @@ class _ReceiptFormState extends State<_ReceiptForm> {
       restoredDraft = false;
       draft = ReceiptDraft();
       number.clear();
+      invoiceDay = today;
       brand = widget.variant == null
           ? widget.initialBrand
           : brandOf(widget.variant!.product);
@@ -255,6 +260,15 @@ class _ReceiptFormState extends State<_ReceiptForm> {
 
   bool validateHeader() {
     if (finished || busy || uncertain) return false;
+    if (_invoiceDay(invoiceDay) == null) {
+      setState(
+        () => error = t(
+          'Enter a valid invoice date (YYYY-MM-DD).',
+          'Падааны огноог зөв оруулна уу (ЖЖЖЖ-СС-ӨӨ).',
+        ),
+      );
+      return false;
+    }
     if ((!w.connected && w.invoices.hasRemote) ||
         (widget.pending != null &&
             !w.incomingPending.contains(widget.pending))) {
@@ -309,6 +323,15 @@ class _ReceiptFormState extends State<_ReceiptForm> {
   void saveExpected() {
     if (!validateHeader()) return;
     for (final (i, row) in draft.rows.indexed) {
+      if (row.expiry.trim().isNotEmpty && expiryDay(row.expiry) == null) {
+        setState(
+          () => error = t(
+            'Check the expiry date on line ${i + 1} (YYYY-MM-DD).',
+            '${i + 1}-р мөрийн дуусах огноог шалгана уу (ЖЖЖЖ-СС-ӨӨ).',
+          ),
+        );
+        return;
+      }
       final qty = int.tryParse(row.quantity) ?? 0;
       if (row.ref.isEmpty ||
           row.needsReview ||
@@ -331,6 +354,7 @@ class _ReceiptFormState extends State<_ReceiptForm> {
       'branch': w.branch.name,
       'updated': now.toIso8601String(),
       'number': number.text.trim(),
+      'invoiceDate': receiptDay(_invoiceDay(invoiceDay)),
       // The version this form was opened with, so a newer edit is not lost.
       if (baseVersion != null) ...{'version': baseVersion, 'changed': true},
     };
@@ -362,6 +386,7 @@ class _ReceiptFormState extends State<_ReceiptForm> {
         w.connected ? InvoiceBook() : w.invoices,
         w.branch,
         reserved: w.counts.reservedLots,
+        invoiceDate: _invoiceDay(invoiceDay),
       );
       final connected = w.connected;
       if (connected) {
@@ -438,7 +463,11 @@ class _ReceiptFormState extends State<_ReceiptForm> {
     }
   }
 
-  bool get hasWork => number.text.isNotEmpty || brand.isNotEmpty || hasLines;
+  bool get hasWork =>
+      number.text.isNotEmpty ||
+      invoiceDay != today ||
+      brand.isNotEmpty ||
+      hasLines;
   bool get hasLines =>
       draft.rows.length > 1 ||
       draft.rows.any(
@@ -927,6 +956,7 @@ class _ReceiptFormState extends State<_ReceiptForm> {
           _CatalogPicker(
             key: ValueKey('match-parent-$i'),
             id: 'parent',
+            scanner: w,
             title: t('Product', 'Бараа'),
             hint: t(
               'Search name, REF or barcode',
@@ -976,6 +1006,7 @@ class _ReceiptFormState extends State<_ReceiptForm> {
             _CatalogPicker(
               key: ValueKey('match-$i'),
               id: 'variant',
+              scanner: w,
               title: t('Variant', 'Хувилбар'),
               hint: t(
                 'Choose variant or search REF',
@@ -1350,12 +1381,24 @@ class _ReceiptFormState extends State<_ReceiptForm> {
                 (v) => line.lot = v,
                 hint: lotCode,
               ),
-              field(
-                'expiry',
-                t('Expiry', 'Хугацаа'),
-                line.expiry,
-                (v) => line.expiry = v,
-                hint: 'YYYY-MM-DD',
+              SizedBox(
+                width: cellWidth < 170 ? 2 * cellWidth + gapSize : cellWidth,
+                child: _DateInput(
+                  w: w,
+                  inputKey: ValueKey((
+                    'receipt-expiry-$i',
+                    line.ref,
+                    line.revision,
+                  )),
+                  label: t('Expiry', 'Хугацаа'),
+                  value: line.expiry,
+                  optional: true,
+                  enabled: !busy && !uncertain,
+                  onChanged: (v) => update(() {
+                    line.expiry = v.trim();
+                    error = '';
+                  }),
+                ),
               ),
               SizedBox(
                 width: cellWidth,
@@ -1467,14 +1510,33 @@ class _ReceiptFormState extends State<_ReceiptForm> {
                             labelText: t('Invoice number', 'Падааны дугаар'),
                           ),
                         );
-                        if (b.maxWidth < 510) {
+                        final invoiceDate = _DateInput(
+                          w: w,
+                          inputKey: const ValueKey('invoice-date'),
+                          label: t('Invoice date', 'Падааны огноо'),
+                          value: invoiceDay,
+                          enabled: !busy && !uncertain,
+                          onChanged: (v) => update(() {
+                            invoiceDay = v;
+                            error = '';
+                          }),
+                        );
+                        if (b.maxWidth < 610) {
                           return Column(
-                            children: [brandPicker(), gap(14), invoiceNumber],
+                            children: [
+                              brandPicker(),
+                              gap(14),
+                              invoiceNumber,
+                              gap(14),
+                              invoiceDate,
+                            ],
                           );
                         }
                         return Row(
                           children: [
                             Expanded(child: invoiceNumber),
+                            gap(14),
+                            Expanded(child: invoiceDate),
                             gap(14),
                             Expanded(child: brandPicker()),
                           ],
@@ -1531,11 +1593,18 @@ class _ReceiptFormState extends State<_ReceiptForm> {
                     ),
                     gap(8),
                     LayoutBuilder(
-                      builder: (c, b) => Column(
-                        children: [
-                          for (final (i, r) in draft.rows.indexed)
-                            row(r, i, b.maxWidth, codes[i]),
-                        ],
+                      builder: (c, b) => WarehousePages(
+                        w: w,
+                        id: 'receipt-draft',
+                        rows: draft.rows.indexed.toList(),
+                        resetKey: draft,
+                        followAppends: true,
+                        builder: (page) => Column(
+                          children: [
+                            for (final (i, r) in page)
+                              row(r, i, b.maxWidth, codes[i]),
+                          ],
+                        ),
                       ),
                     ),
                     OutlinedButton.icon(
@@ -1765,25 +1834,6 @@ class _LineScannerState extends State<_LineScanner> {
     super.dispose();
   }
 
-  Future<void> scanCamera() async {
-    if (widget.disabled) return;
-    try {
-      final value = await readBrowserCode();
-      if (!mounted || widget.disabled || value == null || value.isEmpty) return;
-      code.text = value;
-      submit();
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        failed = true;
-        message = widget.w.t(
-          'Camera unavailable. Enter the code manually.',
-          'Камер ажиллахгүй байна. Кодоо оруулна уу.',
-        );
-      });
-    }
-  }
-
   void submit() {
     if (widget.disabled) return;
     try {
@@ -1819,21 +1869,15 @@ class _LineScannerState extends State<_LineScanner> {
           onSubmitted: (_) => submit(),
           style: txt(13),
           decoration: InputDecoration(
-            prefixIcon: hasWebScanner
-                ? IconButton(
-                    icon: const Icon(
-                      Icons.photo_camera_outlined,
-                      color: indigo,
-                      size: 20,
-                    ),
-                    tooltip: t('Scan with camera', 'Камераар уншуулах'),
-                    onPressed: widget.disabled ? null : scanCamera,
-                  )
-                : const Icon(
-                    Icons.qr_code_scanner_rounded,
-                    color: indigo,
-                    size: 19,
-                  ),
+            prefixIcon: ProductScanButton(
+              w: widget.w,
+              enabled: !widget.disabled,
+              key: ValueKey('scan-line-${widget.index}'),
+              onCode: (v) {
+                code.text = v;
+                submit();
+              },
+            ),
             suffixIcon: IconButton(
               icon: const Icon(Icons.arrow_forward_rounded, size: 18),
               tooltip: t('Add scan', 'Уншуулах'),

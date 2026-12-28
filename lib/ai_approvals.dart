@@ -1,30 +1,30 @@
-import 'package:material_ui/material_ui.dart';
-
-import 'warehouse_ai.dart';
+part of 'main.dart';
 
 typedef _Record = Map<String, dynamic>;
 
 /// Opens only approved products. Drafts are read from a user-chosen export,
 /// never discovered by scanning disks or the other company's workspace.
 Future<Map<String, dynamic>?> chooseApproval(
-  BuildContext context, {
-  required bool mn,
-}) => showDialog<_Record>(context: context, builder: (_) => _Approvals(mn));
+  BuildContext context,
+  Workspace w,
+) => showDialog<_Record>(context: context, builder: (_) => _Approvals(w));
 
 class _Approvals extends StatefulWidget {
-  const _Approvals(this.mn);
-  final bool mn;
+  const _Approvals(this.w);
+  final Workspace w;
   @override
   State<_Approvals> createState() => _ApprovalsState();
 }
 
 class _ApprovalsState extends State<_Approvals> {
   final folder = TextEditingController();
+  final input = TextEditingController();
+  final scroll = ScrollController();
   String query = '', error = '';
   String? source;
   bool busy = true;
   List<_Record> rows = [];
-  String t(String en, String mn) => widget.mn ? mn : en;
+  String t(String en, String mn) => widget.w.t(en, mn);
 
   @override
   void initState() {
@@ -35,6 +35,8 @@ class _ApprovalsState extends State<_Approvals> {
   @override
   void dispose() {
     folder.dispose();
+    input.dispose();
+    scroll.dispose();
     super.dispose();
   }
 
@@ -112,6 +114,10 @@ class _ApprovalsState extends State<_Approvals> {
             r['brand'],
             r['ref'],
             r['barcode'],
+            for (final variant in (r['variants'] as List).whereType<Map>()) ...[
+              variant['ref'],
+              variant['barcode'],
+            ],
           ].join(' ').toLowerCase().contains(query),
         )
         .toList();
@@ -144,9 +150,18 @@ class _ApprovalsState extends State<_Approvals> {
             ),
             const SizedBox(height: 10),
             TextField(
+              controller: input,
               onChanged: (v) => setState(() => query = v.trim().toLowerCase()),
               decoration: InputDecoration(
-                prefixIcon: const Icon(Icons.search),
+                prefixIcon: ProductScanButton(
+                  w: widget.w,
+                  enabled: !busy,
+                  key: const ValueKey('approvals-scan'),
+                  onCode: (code) {
+                    input.text = code;
+                    setState(() => query = code.toLowerCase());
+                  },
+                ),
                 hintText: t('Product, brand or REF', 'Бараа, брэнд, REF'),
               ),
             ),
@@ -167,27 +182,36 @@ class _ApprovalsState extends State<_Approvals> {
                             : t('No matches', 'Илэрц алга'),
                       ),
                     )
-                  : ListView.builder(
-                      itemCount: matches.length,
-                      itemBuilder: (_, i) {
-                        final r = matches[i];
-                        return ListTile(
-                          title: Text(
-                            r['title'],
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          subtitle: Text(
-                            [
-                              r['brand'],
-                              r['ref'],
-                              '${r["variants"].length} ${t('variants', 'хувилбар')}',
-                            ].where((v) => v != '').join(' · '),
-                          ),
-                          trailing: const Icon(Icons.chevron_right),
-                          onTap: () => select(r),
-                        );
-                      },
+                  : WarehousePages(
+                      w: widget.w,
+                      id: 'approvals',
+                      rows: matches,
+                      resetKey: query,
+                      bounded: true,
+                      scrollController: scroll,
+                      builder: (page) => ListView.builder(
+                        controller: scroll,
+                        itemCount: page.length,
+                        itemBuilder: (_, i) {
+                          final r = page[i];
+                          return ListTile(
+                            title: Text(
+                              r['title'],
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            subtitle: Text(
+                              [
+                                r['brand'],
+                                r['ref'],
+                                '${r["variants"].length} ${t('variants', 'хувилбар')}',
+                              ].where((v) => v != '').join(' · '),
+                            ),
+                            trailing: const Icon(Icons.chevron_right),
+                            onTap: () => select(r),
+                          );
+                        },
+                      ),
                     ),
             ),
           ],

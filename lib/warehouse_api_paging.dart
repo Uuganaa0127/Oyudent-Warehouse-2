@@ -161,7 +161,8 @@ extension _Pagination on WarehouseApi {
     if (first != null) return first;
     // The service can cap a no_paginate response. Restart in paginated mode
     // from its first page, without retaining rows from the incomplete pass.
-    if (path.endsWith('/list') && params.remove('no_paginate') == '1') {
+    if ((path.endsWith('/list') || path == '/order/get-available-stocks') &&
+        params.remove('no_paginate') == '1') {
       final retry = await collect(restart: true);
       if (retry != null) return retry;
     }

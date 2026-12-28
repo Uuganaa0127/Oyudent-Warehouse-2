@@ -201,6 +201,11 @@ void main() {
       expect(key('count-net'), findsNothing);
       expect(t.widget<TextField>(key('count-cost')).controller!.text, '1000');
       await enter(t, 'count-cost', '2000');
+      await enter(t, 'count-sale-net', '3200');
+      expect(
+        t.widget<TextField>(key('count-sale-gross')).controller!.text,
+        '3520',
+      );
       expect(w.drafts[draftKey]['cost'], '2000');
       expect(w.drafts[draftKey], isNot(contains('gross')));
       await enter(t, 'amount', '5');
@@ -222,6 +227,11 @@ void main() {
       expect(saved.expiry, DateTime(2029, 2, 28));
       expect(saved.qty, 5);
       expect(saved.price, 2000);
+      expect(saved.lotSaleNet, 3200);
+      expect(
+        StockBook.fromJson(w.book.toJson()).item(saved.id).lotSaleNet,
+        3200,
+      );
       expect(w.counts.history(w.branch).map((r) => r.approved), [true, false]);
       await tap(t, key('count-history'));
       expect(find.textContaining('SC-0001'), findsOneWidget);

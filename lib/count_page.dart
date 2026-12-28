@@ -46,9 +46,14 @@ class ProductRequest {
 }
 
 class StockCountPage extends StatefulWidget {
-  const StockCountPage({super.key, required this.w, this.initialId});
+  const StockCountPage({
+    super.key,
+    required this.w,
+    this.initialId,
+    this.initialVariantId,
+  });
   final Workspace w;
-  final String? initialId;
+  final String? initialId, initialVariantId;
   @override
   State<StockCountPage> createState() => _StockCountState();
 }
@@ -70,25 +75,76 @@ class _LotTotals {
   }
 }
 
+typedef _CountVariant = (Variant, List<Item>);
+typedef _CountProduct = (Product, List<_CountVariant>);
+
+Widget _countRows<T>(
+  Workspace w,
+  String id,
+  List<T> rows,
+  Widget Function(T) row, {
+  Object? resetKey,
+}) => WarehousePages<T>(
+  key: ValueKey(id),
+  w: w,
+  id: id,
+  rows: rows,
+  resetKey: resetKey ?? w.branch,
+  builder: (page) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: page.map(row).toList(),
+  ),
+);
+
+num? _countNet(Workspace w, Variant spec, [Item? item]) => w.connected
+    ? w.remote?.netSalePrice(spec, item)
+    : item?.lotSaleNet ?? (spec.salePrice > 0 ? spec.salePrice : null);
+
+String _countPrice(Workspace w, Variant spec, [Item? item]) {
+  final value = _countNet(w, spec, item);
+  final price = value == null ? '—' : '${_invoiceMagnitude(value)} MNT';
+  return '${w.t("Sale excl. VAT", "НӨАТ-гүй үнэ")}  $price';
+}
+
 class _StockCountState extends State<StockCountPage> {
   Workspace get w => widget.w;
   String t(String en, String mn) => w.t(en, mn);
   final search = TextEditingController();
   _CountFilter filter = _CountFilter.all;
   String brand = '';
-  int limit = 24;
+  final loadingVariants = <Product>{};
   String? recent;
   @override
   void initState() {
     super.initState();
-    if (widget.initialId != null) {
+    if (widget.initialId != null || widget.initialVariantId != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         final item = w.items.where((i) => i.id == widget.initialId).firstOrNull;
-        final spec =
-            item?.spec ??
-            w.book.variants.where((v) => v.id == widget.initialId).firstOrNull;
-        if (spec != null) open(spec, item);
+        if (item != null) {
+          open(item.spec, item);
+          return;
+        }
+        final spec = w.book.variants
+            .where((v) => v.id == widget.initialVariantId)
+            .firstOrNull;
+        if (spec == null) return;
+        setState(
+          () => search.text = spec.ref.isEmpty ? spec.product.name : spec.ref,
+        );
+        final lots = w.items.where((i) => i.spec == spec).toList();
+        if (lots.isEmpty && w.connected) {
+          notify(
+            t(
+              'Receive a lot before counting this variant.',
+              'Энэ хувилбарыг тоолохын өмнө цувралыг орлогод авна уу.',
+            ),
+          );
+        } else if (lots.length > 1) {
+          chooseLot(spec);
+        } else {
+          open(spec, lots.firstOrNull);
+        }
       });
     }
   }
@@ -273,6 +329,11 @@ class _StockCountState extends State<StockCountPage> {
   String? countError;
   bool expanded = false;
 
+  Future<void> chooseLot(Variant v) async {
+    final chosen = await _chooseCountLot(context, w, v);
+    if (mounted && chosen != null) await open(v, chosen);
+  }
+
   Future<void> open(Variant v, [Item? item, CountEntry? entry]) async {
     if (w.connected &&
         (item == null || (w.remote?.stockId(item) ?? '').isEmpty)) {
@@ -293,18 +354,50 @@ class _StockCountState extends State<StockCountPage> {
       );
       return;
     }
-    final totals = _LotTotals();
-    if (item != null) {
-      entry ??= draft.where((e) => e.itemId == item.id).firstOrNull;
-      for (final m in w.log.where((m) => m.itemId == item.id)) {
-        totals.observe(m);
-      }
-    }
+    // Changing lot must rebuild the entire count form from that balance.
+    // Partial edits remain keyed to the original lot and shelf.
+    var selected = item;
     final saved = await showDialog<CountEntry>(
       context: context,
       barrierDismissible: false,
-      builder: (_) =>
-          _CountDialog(w: w, spec: v, item: item, totals: totals, entry: entry),
+      builder: (_) => StatefulBuilder(
+        builder: (c, rebuild) {
+          final current = selected;
+          final totals = _LotTotals();
+          final line = current == null
+              ? entry
+              : draft.where((e) => e.itemId == current.id).firstOrNull;
+          if (current != null) {
+            for (final m in w.log.where((m) => m.itemId == current.id)) {
+              totals.observe(m);
+            }
+          }
+          return _CountDialog(
+            key: ObjectKey(current),
+            w: w,
+            spec: v,
+            item: current,
+            totals: totals,
+            entry: line,
+            onSwitch: current == null
+                ? null
+                : () async {
+                    final next = await _chooseCountLot(
+                      c,
+                      w,
+                      v,
+                      current: current,
+                    );
+                    if (c.mounted &&
+                        mounted &&
+                        next != null &&
+                        next != current) {
+                      rebuild(() => selected = next);
+                    }
+                  },
+          );
+        },
+      ),
     );
     if (!mounted) return;
     setState(() {
@@ -313,7 +406,6 @@ class _StockCountState extends State<StockCountPage> {
       filter = _CountFilter.all;
       recent = saved.itemId;
       search.clear();
-      limit = 24;
     });
     if (saved != null) {
       notify(
@@ -367,9 +459,30 @@ class _StockCountState extends State<StockCountPage> {
         label(e.name, weight: FontWeight.w700, lines: 2),
         gap(4),
         Text(
-          [e.ref, shelfChange(e), 'LOT ${e.lot}', date(e.expiry)].join('  ·  '),
+          [
+            e.ref,
+            shelfChange(e),
+            'LOT ${e.reportLot.isEmpty ? '—' : e.reportLot}',
+            t(
+              'Expiry ${e.reportExpiry.isEmpty ? '—' : e.reportExpiry}',
+              'Дуусах хугацаа ${e.reportExpiry.isEmpty ? '—' : e.reportExpiry}',
+            ),
+          ].join('  ·  '),
           style: txt(12, FontWeight.w500, muted),
         ),
+        if (e.netPrice != null)
+          Text(
+            '${t("Sale excl. VAT", "НӨАТ-гүй үнэ")}  ${_invoiceMagnitude(e.netPrice!)} MNT',
+            style: txt(13, FontWeight.w600, ink),
+          ),
+        if (e.detailsChanged)
+          Text(
+            t(
+              'Reported difference · Receipt unchanged',
+              'Тайлангийн зөрүү · Падаан өөрчлөгдөөгүй',
+            ),
+            style: txt(12, FontWeight.w600, amber),
+          ),
         gap(4),
         Text(
           '${nf.format(e.before)}  →  ${nf.format(e.quantity)}   (${qtySigned(e.delta)})',
@@ -385,7 +498,7 @@ class _StockCountState extends State<StockCountPage> {
         ),
         gap(3),
         Text(
-          '${t("Min.", "Доод")} ${e.minimum}  ·  ${cash(e.price)}  ·  ${stamp(e.time)}',
+          '${t("Min.", "Доод")} ${e.minimum}  ·  ${t('Cost', 'Өртөг')} ${cash(e.price)}  ·  ${stamp(e.time)}',
           style: txt(12, FontWeight.w400, muted),
         ),
         if (e.note.isNotEmpty) Text(e.note, style: txt(13, FontWeight.w400)),
@@ -492,8 +605,11 @@ class _StockCountState extends State<StockCountPage> {
                   ),
                 ),
               ),
-            for (final r in records)
-              ExpansionTile(
+            _countRows(
+              w,
+              'count-history',
+              records,
+              (r) => ExpansionTile(
                 tilePadding: EdgeInsets.zero,
                 title: Text(
                   '${r.id}  ·  ${r.approved! ? t("Approved", "Баталсан") : t("Rejected", "Татгалзсан")}',
@@ -509,10 +625,16 @@ class _StockCountState extends State<StockCountPage> {
                     size: 12,
                     color: muted,
                   ),
-                  for (final e in r.entries) countLine(e),
+                  _countRows(
+                    w,
+                    'count-history-${r.id}',
+                    r.entries,
+                    (e) => countLine(e),
+                  ),
                   gap(10),
                 ],
               ),
+            ),
           ],
         ),
       ),
@@ -525,7 +647,9 @@ class _StockCountState extends State<StockCountPage> {
     final unfinished = w.drafts.entries
         .where((e) => e.key.startsWith('count:${w.branch.name}:'))
         .toList();
-    final diff = lines.where((e) => e.delta != 0 || e.shelfChanged).length;
+    final diff = lines
+        .where((e) => e.delta != 0 || e.shelfChanged || e.detailsChanged)
+        .length;
     final title = request == null
         ? t('Draft count', 'Тооллогын ноорог')
         : '${request.id}  ·  ${t("Awaiting approval", "Зөвшөөрөл хүлээж байна")}';
@@ -584,40 +708,50 @@ class _StockCountState extends State<StockCountPage> {
               ),
               style: txt(13, FontWeight.w600, red),
             ),
-          for (final d in unfinished)
-            Row(
-              children: [
-                Expanded(
-                  child: TextButton.icon(
-                    key: ValueKey('resume-${d.key}'),
-                    onPressed: () => editEntry(
-                      d.value['variant'],
-                      d.value['item'],
-                      d.value['entry'],
-                    ),
-                    icon: const Icon(Icons.edit_note_rounded),
-                    label: Text(
-                      '${t("Resume", "Үргэлжлүүлэх")} · ${d.value["ref"]}',
+          if (unfinished.isNotEmpty)
+            _countRows(
+              w,
+              'count-unfinished',
+              unfinished,
+              (d) => Row(
+                children: [
+                  Expanded(
+                    child: TextButton.icon(
+                      key: ValueKey('resume-${d.key}'),
+                      onPressed: () => editEntry(
+                        d.value['variant'],
+                        d.value['item'],
+                        d.value['entry'],
+                      ),
+                      icon: const Icon(Icons.edit_note_rounded),
+                      label: Text(
+                        '${t("Resume", "Үргэлжлүүлэх")} · ${d.value["ref"]}',
+                      ),
                     ),
                   ),
-                ),
-                IconButton(
-                  key: ValueKey('discard-${d.key}'),
-                  tooltip: t(
-                    'Discard unfinished entry',
-                    'Дуусаагүй мөрийг устгах',
+                  IconButton(
+                    key: ValueKey('discard-${d.key}'),
+                    tooltip: t(
+                      'Discard unfinished entry',
+                      'Дуусаагүй мөрийг устгах',
+                    ),
+                    icon: const Icon(Icons.close_rounded, size: 18),
+                    onPressed: () {
+                      w.saveDraft(d.key, null);
+                      setState(() => countError = null);
+                      w.commit();
+                    },
                   ),
-                  icon: const Icon(Icons.close_rounded, size: 18),
-                  onPressed: () {
-                    w.saveDraft(d.key, null);
-                    setState(() => countError = null);
-                    w.commit();
-                  },
-                ),
-              ],
+                ],
+              ),
             ),
-          for (final e in lines.take(expanded ? lines.length : 3))
-            countLine(e, editable: request == null),
+          if (lines.isNotEmpty)
+            _countRows(
+              w,
+              'count-draft',
+              expanded ? lines : lines.take(3).toList(),
+              (e) => countLine(e, editable: request == null),
+            ),
           if (lines.length > 3)
             TextButton(
               onPressed: () => setState(() => expanded = !expanded),
@@ -709,70 +843,159 @@ class _StockCountState extends State<StockCountPage> {
         : name;
   }
 
-  @override
-  Widget build(BuildContext context) {
+  Future<void> loadVariants(Product product) async {
+    if (loadingVariants.contains(product)) return;
+    setState(() => loadingVariants.add(product));
+    try {
+      await w.ensureVariants(product);
+    } catch (_) {
+      if (mounted) {
+        notify(
+          t(
+            'Could not load variants. Try again.',
+            'Хувилбаруудыг ачаалж чадсангүй. Дахин оролдоно уу.',
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => loadingVariants.remove(product));
+    }
+  }
+
+  List<_CountProduct> catalog(Map<String, _LotTotals> totals) {
     final current = {
       for (final e in pending?.entries ?? draft)
         if (e.itemId != null) e.itemId!: e,
     };
-    final totals = <String, _LotTotals>{};
-    for (final m in w.log) {
-      (totals[m.itemId] ??= _LotTotals()).observe(m);
-    }
     final lots = <String, List<Item>>{};
     for (final i in w.items) {
       (lots[i.spec.id] ??= []).add(i);
     }
-    final terms = search.text.toLowerCase().trim().split(RegExp(r'\s+'));
-    bool contains(String s) => terms.every(s.toLowerCase().contains);
-    final rows = <(Variant, List<Item>)>[];
+    final terms = _searchWords(search.text);
+    bool contains(String s) =>
+        terms.isEmpty || terms.every(s.toLowerCase().contains);
+    final byProduct = <String, List<Variant>>{};
     for (final v in w.book.variants) {
-      if (brand.isNotEmpty && !sameBrand(v.product.manufacturer, brand)) {
+      (byProduct[v.product.id] ??= []).add(v);
+    }
+    final rows = <_CountProduct>[];
+    for (final product in w.book.products) {
+      if (brand.isNotEmpty && !sameBrand(product.manufacturer, brand)) {
         continue;
       }
-      final items = lots[v.id] ?? [];
-      final common = [
-        v.ref,
-        v.barcode,
-        v.product.name,
-        v.product.mongolianName,
-        v.label,
-        v.product.manufacturer,
-        v.product.code,
-        v.size,
-        v.weight,
-        v.color,
-        v.unit,
+      final title = [
+        product.name,
+        product.mongolianName,
+        product.manufacturer,
+        product.code,
       ].join(' ');
-      if (items.isEmpty) {
-        if (w.connected) continue;
-        if (filter != _CountFilter.variance && contains(common)) {
-          rows.add((v, []));
+      final variants = byProduct[product.id] ?? const <Variant>[];
+      final matching = <_CountVariant>[];
+      for (final v in variants) {
+        final items = lots[v.id] ?? [];
+        final common = [
+          title,
+          v.ref,
+          v.barcode,
+          v.label,
+          v.size,
+          v.weight,
+          v.color,
+          v.unit,
+        ].join(' ');
+        final variantMatches = contains(common);
+        if (items.isEmpty) {
+          if (filter != _CountFilter.variance && variantMatches) {
+            matching.add((v, <Item>[]));
+          }
+          continue;
         }
+        final list = items.where((i) {
+          if (!variantMatches &&
+              !contains(
+                '$common ${i.shelf} ${current[i.id]?.shelf ?? ''} ${i.lot} ${date(i.expiry)} ${warehouse(i)}',
+              )) {
+            return false;
+          }
+          final last = totals[i.id]?.last;
+          return switch (filter) {
+            _CountFilter.all => true,
+            _CountFilter.unchecked => !current.containsKey(i.id),
+            _CountFilter.variance =>
+              (current[i.id]?.delta ?? last?.delta ?? 0) != 0 ||
+                  current[i.id]?.shelfChanged == true ||
+                  current[i.id]?.detailsChanged == true,
+            _CountFilter.unplaced => w.connected && i.shelf.isEmpty,
+          };
+        }).toList();
+        if (list.isNotEmpty) {
+          final index = recent == null
+              ? -1
+              : list.indexWhere((i) => i.id == recent);
+          if (index > 0) list.insert(0, list.removeAt(index));
+          matching.add((v, list));
+        }
+      }
+      if (matching.isEmpty &&
+          (variants.isNotEmpty ||
+              filter == _CountFilter.variance ||
+              !contains(title))) {
         continue;
       }
-      final list = items.where((i) {
-        if (!contains(
-          '$common ${i.shelf} ${current[i.id]?.shelf ?? ''} ${i.lot} ${date(i.expiry)} ${warehouse(i)}',
-        )) {
-          return false;
+      final index = recent == null
+          ? -1
+          : matching.indexWhere((r) => r.$2.any((i) => i.id == recent));
+      if (index > 0) matching.insert(0, matching.removeAt(index));
+      if (index >= 0) {
+        rows.insert(0, (product, matching));
+      } else {
+        rows.add((product, matching));
+      }
+    }
+    return rows;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final totals = <String, _LotTotals>{};
+    for (final m in w.log) {
+      (totals[m.itemId] ??= _LotTotals()).observe(m);
+    }
+    final rows = catalog(totals);
+    void submitCode(String code) {
+      if (!mounted || code.trim().isEmpty) return;
+      setState(() {
+        search.value = TextEditingValue(
+          text: code,
+          selection: TextSelection.collapsed(offset: code.length),
+        );
+        recent = null;
+      });
+      // A handheld reader can submit before the most recent key was painted.
+      final result = catalog(totals);
+      if (result.length != 1) return;
+      final (product, variants) = result.single;
+      final unlisted = w.remote?.needsVariantsFor(product) == true;
+      if (variants.length == 1) {
+        final (spec, items) = variants.single;
+        final exact = [
+          spec.barcode,
+          spec.ref,
+          ...items.map((i) => i.lot),
+        ].any((s) => s.toLowerCase() == code.trim().toLowerCase());
+        if (exact && items.length > 1) {
+          chooseLot(spec);
+          return;
         }
-        final last = totals[i.id]?.last;
-        return switch (filter) {
-          _CountFilter.all => true,
-          _CountFilter.unchecked => !current.containsKey(i.id),
-          _CountFilter.variance =>
-            (current[i.id]?.delta ?? last?.delta ?? 0) != 0 ||
-                current[i.id]?.shelfChanged == true,
-          _CountFilter.unplaced => w.connected && i.shelf.isEmpty,
-        };
-      }).toList();
-      if (list.isNotEmpty) rows.add((v, list));
+        if ((!unlisted || exact) &&
+            (items.length == 1 || (items.isEmpty && !w.connected))) {
+          open(spec, items.firstOrNull);
+          return;
+        }
+      }
+      if (unlisted) loadVariants(product);
     }
-    if (recent != null) {
-      final idx = rows.indexWhere((r) => r.$2.any((i) => i.id == recent));
-      if (idx > 0) rows.insert(0, rows.removeAt(idx));
-    }
+
     return LayoutBuilder(
       builder: (c, b) {
         final compact = b.maxWidth < 700;
@@ -789,7 +1012,6 @@ class _StockCountState extends State<StockCountPage> {
             allowCustom: false,
             onChoose: (value) => setState(() {
               brand = value;
-              limit = 24;
               recent = null;
             }),
           ),
@@ -861,19 +1083,14 @@ class _StockCountState extends State<StockCountPage> {
                     child: TextField(
                       key: const ValueKey('count-search'),
                       controller: search,
-                      onChanged: (_) => setState(() {
-                        limit = 24;
-                        recent = null;
-                      }),
-                      onSubmitted: (s) {
-                        if (s.trim().isNotEmpty &&
-                            rows.length == 1 &&
-                            rows.single.$2.length <= 1) {
-                          open(rows.single.$1, rows.single.$2.firstOrNull);
-                        }
-                      },
+                      onChanged: (_) => setState(() => recent = null),
+                      onSubmitted: submitCode,
                       decoration: InputDecoration(
-                        prefixIcon: const Icon(Icons.search_rounded),
+                        prefixIcon: ProductScanButton(
+                          key: const ValueKey('count-scan'),
+                          w: w,
+                          onCode: submitCode,
+                        ),
                         hintText: t(
                           'Product, barcode, lot or shelf',
                           'Бараа, баркод, цуврал, тавиур',
@@ -909,7 +1126,7 @@ class _StockCountState extends State<StockCountPage> {
                       ),
                       onSelected: (_) => setState(() {
                         filter = f;
-                        limit = 24;
+                        recent = null;
                       }),
                     ),
                 ],
@@ -923,109 +1140,42 @@ class _StockCountState extends State<StockCountPage> {
                         t('No matching products', 'Бараа олдсонгүй'),
                         weight: FontWeight.w700,
                       ),
+                      if (search.text.trim().isNotEmpty &&
+                          w.remote != null &&
+                          w.book.products.any(w.remote!.needsVariantsFor)) ...[
+                        gap(6),
+                        Text(
+                          t(
+                            'Some barcodes load by product. Search by name, choose Load variants, then scan again.',
+                            'Зарим баркодыг бараагаар нь ачаална. Нэрээр нь хайж, “Хувилбар харах” дээр дараад дахин уншуулна уу.',
+                          ),
+                          textAlign: TextAlign.center,
+                          style: txt(13, FontWeight.w400, muted),
+                        ),
+                      ],
                       gap(6),
                       TextButton(
                         onPressed: () => setState(() {
                           search.clear();
                           brand = '';
                           recent = null;
-                          limit = 24;
                           filter = _CountFilter.all;
                         }),
                         child: Text(t('Clear filters', 'Шүүлтүүр арилгах')),
                       ),
                     ],
                   ),
-                ),
-              for (final (v, items) in rows.take(limit)) ...[
-                Panel(
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
-                        child: Row(
-                          children: [
-                            if (!compact) ...[
-                              items.isNotEmpty
-                                  ? itemIcon(items.first)
-                                  : v.photos.isNotEmpty
-                                  ? _Photo(v.photos.first, size: 38)
-                                  : tileIcon(
-                                      Icons.inventory_2_outlined,
-                                      indigo,
-                                    ),
-                              gap(12),
-                            ],
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  label(
-                                    v.product.name,
-                                    weight: FontWeight.w700,
-                                    size: 15,
-                                    lines: 2,
-                                  ),
-                                  gap(4),
-                                  label(
-                                    [
-                                      v.ref,
-                                      v.label,
-                                    ].where((s) => s.isNotEmpty).join('  ·  '),
-                                    color: indigo,
-                                    size: 13,
-                                    lines: 3,
-                                  ),
-                                ],
-                              ),
-                            ),
-                            if (!w.connected) ...[
-                              gap(8),
-                              TextButton.icon(
-                                key: ValueKey('count-new-${v.id}'),
-                                onPressed: () => open(v),
-                                icon: const Icon(Icons.add, size: 18),
-                                label: Text(
-                                  compact
-                                      ? t('Lot', 'Цуврал')
-                                      : t(
-                                          'New lot / shelf',
-                                          'Цуврал / тавиур нэмэх',
-                                        ),
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                      if (items.isEmpty)
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
-                          child: label(
-                            t(
-                              'No shelf at ${w.branchName} yet.',
-                              '${w.branchName} салбарт тавиур сонгоогүй.',
-                            ),
-                            size: 13,
-                            color: muted,
-                            lines: 2,
-                          ),
-                        ),
-                      for (final i in items) ...[
-                        const Divider(height: 1, color: line),
-                        lotRow(i, totals[i.id] ?? _LotTotals(), compact),
-                      ],
-                    ],
+                )
+              else
+                _countRows(
+                  w,
+                  'count',
+                  rows,
+                  (row) => Padding(
+                    padding: const EdgeInsets.only(bottom: 11),
+                    child: productPanel(row.$1, row.$2, totals, compact),
                   ),
-                  pad: 0,
-                ),
-                gap(11),
-              ],
-              if (rows.length > limit)
-                TextButton(
-                  onPressed: () => setState(() => limit += 24),
-                  child: Text(t('Show more', 'Цааш үзэх')),
+                  resetKey: resultKey,
                 ),
             ],
           ],
@@ -1033,6 +1183,201 @@ class _StockCountState extends State<StockCountPage> {
       },
     );
   }
+
+  Object get resultKey => (w.branch, search.text, brand, filter, recent);
+
+  Widget productPanel(
+    Product product,
+    List<_CountVariant> variants,
+    Map<String, _LotTotals> totals,
+    bool compact,
+  ) {
+    final unlisted = w.remote?.needsVariantsFor(product) == true;
+    final loading = loadingVariants.contains(product);
+    final first = variants.firstOrNull;
+    final image = first?.$2.firstOrNull;
+    final photo = first?.$1.photos.firstOrNull;
+    return Panel(
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+            child: Row(
+              children: [
+                if (!compact) ...[
+                  image != null
+                      ? itemIcon(image)
+                      : photo != null
+                      ? _Photo(photo, size: 38)
+                      : tileIcon(Icons.inventory_2_outlined, indigo),
+                  gap(12),
+                ],
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      label(
+                        product.name,
+                        weight: FontWeight.w700,
+                        size: 15,
+                        lines: 2,
+                      ),
+                      if (product.manufacturer.isNotEmpty)
+                        label(
+                          product.manufacturer,
+                          size: 12,
+                          color: muted,
+                          lines: 2,
+                        ),
+                    ],
+                  ),
+                ),
+                if (unlisted) ...[
+                  gap(6),
+                  TextButton(
+                    key: ValueKey('count-variants-${product.id}'),
+                    onPressed: loading ? null : () => loadVariants(product),
+                    child: Text(
+                      loading
+                          ? t('Loading…', 'Ачаалж байна…')
+                          : t('Load variants', 'Хувилбар харах'),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (variants.isEmpty && !unlisted)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+              child: label(
+                t('No registered variants', 'Хувилбар бүртгэлгүй'),
+                size: 13,
+                color: muted,
+              ),
+            ),
+          if (variants.isNotEmpty)
+            _countRows(
+              w,
+              'count-variants-page-${product.id}',
+              variants,
+              (row) => variantPanel(row.$1, row.$2, totals, compact),
+              resetKey: resultKey,
+            ),
+        ],
+      ),
+      pad: 0,
+    );
+  }
+
+  Widget variantPanel(
+    Variant v,
+    List<Item> items,
+    Map<String, _LotTotals> totals,
+    bool compact,
+  ) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      const Divider(height: 1, color: line),
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        child: Row(
+          children: [
+            Expanded(
+              child: label(
+                {
+                  v.ref,
+                  v.label,
+                  v.barcode,
+                }.where((s) => s.isNotEmpty).join('  ·  '),
+                color: indigo,
+                size: 13,
+                lines: 3,
+              ),
+            ),
+          ],
+        ),
+      ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+        child: Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            if (items.isNotEmpty)
+              OutlinedButton.icon(
+                key: ValueKey('count-choose-${v.id}'),
+                onPressed: () => chooseLot(v),
+                icon: const Icon(Icons.inventory_2_outlined, size: 17),
+                label: Text(t('Choose lot', 'Цуврал сонгох')),
+              ),
+            if (w.connected)
+              _CountReceiptAction(w: w, spec: v)
+            else
+              TextButton.icon(
+                key: ValueKey('count-new-${v.id}'),
+                onPressed: () => open(v),
+                icon: const Icon(Icons.add, size: 18),
+                label: Text(
+                  compact
+                      ? t('Lot', 'Цуврал')
+                      : t('New lot / shelf', 'Цуврал / тавиур нэмэх'),
+                ),
+              ),
+          ],
+        ),
+      ),
+      if (items.isEmpty)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              label(
+                _countPrice(w, v),
+                size: 13,
+                lines: 2,
+                weight: FontWeight.w600,
+              ),
+              gap(4),
+              label(
+                !w.connected
+                    ? t(
+                        'No shelf at ${w.branchName} yet.',
+                        '${w.branchName} салбарт тавиур сонгоогүй.',
+                      )
+                    : w.remote?.stockAvailable == true
+                    ? t(
+                        'No available lot at ${w.branchName}.',
+                        '${w.branchName} салбарт үлдэгдэлтэй цуврал алга.',
+                      )
+                    : t(
+                        'Stock balances unavailable',
+                        'Үлдэгдлийн мэдээлэл алга',
+                      ),
+                size: 13,
+                color: muted,
+                lines: 2,
+              ),
+            ],
+          ),
+        )
+      else
+        _countRows(
+          w,
+          'count-lots-${v.id}',
+          items,
+          (i) => Column(
+            children: [
+              const Divider(height: 1, color: line),
+              lotRow(i, totals[i.id] ?? _LotTotals(), compact),
+            ],
+          ),
+          resetKey: resultKey,
+        ),
+    ],
+  );
 
   Widget lotRow(Item i, _LotTotals totals, bool compact) {
     final last = totals.last;
@@ -1057,6 +1402,14 @@ class _StockCountState extends State<StockCountPage> {
               ? amber
               : muted,
         ),
+        gap(4),
+        label(
+          _countPrice(w, i.spec, i),
+          size: 13,
+          weight: FontWeight.w600,
+          lines: 2,
+        ),
+        if (w.connected) _CountReceiptAction(w: w, spec: i.spec, item: i),
         if (staged != null) ...[
           gap(4),
           label(
@@ -1416,8 +1769,11 @@ class _ServerCountHistoryState extends State<_ServerCountHistory> {
           ] else if (rows.isEmpty)
             Text(t('No count reports yet.', 'Тооллогын тайлан алга.'))
           else if (selected == null)
-            for (final row in rows)
-              ListTile(
+            _countRows(
+              w,
+              'server-count-reports',
+              rows,
+              (row) => ListTile(
                 key: ValueKey('count-report-${row['id']}'),
                 contentPadding: EdgeInsets.zero,
                 title: Text(
@@ -1435,10 +1791,14 @@ class _ServerCountHistoryState extends State<_ServerCountHistory> {
                 ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: row['id'] == null ? null : () => load(detail: row),
-              )
+              ),
+            )
           else ...[
-            for (final row in rows)
-              ListTile(
+            _countRows(
+              w,
+              'server-count-lines-${selected['id']}',
+              rows,
+              (row) => ListTile(
                 contentPadding: EdgeInsets.zero,
                 title: Text(
                   summary([
@@ -1461,6 +1821,7 @@ class _ServerCountHistoryState extends State<_ServerCountHistory> {
                   ]),
                 ),
               ),
+            ),
             if (canDecide)
               Wrap(
                 alignment: WrapAlignment.end,
@@ -1488,6 +1849,8 @@ class _ServerCountHistoryState extends State<_ServerCountHistory> {
 
 class _CountDialog extends StatefulWidget {
   const _CountDialog({
+    super.key,
+    required this.onSwitch,
     required this.w,
     required this.spec,
     required this.item,
@@ -1495,6 +1858,7 @@ class _CountDialog extends StatefulWidget {
     required this.entry,
   });
   final CountEntry? entry;
+  final VoidCallback? onSwitch;
   final Workspace w;
   final Variant spec;
   final Item? item;
@@ -1515,6 +1879,8 @@ class _CountDialogState extends State<_CountDialog> {
   late final String formKey;
   late final Branch branch;
   late final TextEditingController minimum;
+  late final num? originalNet;
+  final saleNet = TextEditingController(), saleGross = TextEditingController();
   final lot = TextEditingController(),
       expiry = TextEditingController(),
       unitCost = TextEditingController(),
@@ -1557,6 +1923,7 @@ class _CountDialogState extends State<_CountDialog> {
     final savedDestination = data == null
         ? entry?.destinationLocationId
         : data['destinationLocationId'];
+    originalNet = _countNet(w, widget.spec, item);
     final changed =
         !fresh &&
         ((savedSource != null && savedSource != previousLocationId) ||
@@ -1564,12 +1931,22 @@ class _CountDialogState extends State<_CountDialog> {
                 savedDestination != source?.locationId(savedShelf)) ||
             (entry != null &&
                 (recorded != entry.before ||
+                    item!.lot != entry.lot ||
+                    item!.expiry != entry.expiry ||
+                    item!.price != entry.price ||
+                    (entry.netPrice != null &&
+                        originalNet != entry.originalNetPrice) ||
                     previousShelf != entry.previousShelf ||
                     movements != entry.movements ||
                     previousMinimum != entry.previousMinimum)) ||
             (data != null &&
                 (data['before'] != recorded ||
                     (data['previousShelf'] ?? data['shelf']) != previousShelf ||
+                    (data['observations'] == true &&
+                        (data['sourceLot'] != item!.lot ||
+                            data['sourceExpiry'] != receiptDay(item!.expiry) ||
+                            data['originalNet'] != originalNet ||
+                            data['sourceCost'] != item!.price)) ||
                     data['movements'] != movements ||
                     data['previousMinimum'] != previousMinimum)));
     minimum = TextEditingController(
@@ -1581,9 +1958,29 @@ class _CountDialogState extends State<_CountDialog> {
                 '',
     );
     shelf = changed ? previousShelf! : savedShelf;
-    lot.text = data?['lot'] ?? entry?.lot ?? '';
-    expiry.text =
-        data?['expiry'] ?? (entry?.expiry == null ? '' : date(entry!.expiry));
+    // Old existing-lot drafts stored empty hidden controls. Read their
+    // original receipt values until an observation has actually been entered.
+    final restore =
+        !changed && data != null && (fresh || data['observations'] == true);
+    lot.text = restore
+        ? (data['lot'] ?? '')
+        : changed
+        ? item!.lot
+        : entry?.reportLot ?? item?.lot ?? '';
+    expiry.text = restore
+        ? (data['expiry'] ?? '')
+        : changed
+        ? receiptDay(item!.expiry)
+        : entry?.reportExpiry ?? receiptDay(item?.expiry);
+    final net = changed ? originalNet : entry?.netPrice ?? originalNet;
+    saleNet.text = !changed && data?['saleNet'] != null
+        ? data['saleNet']
+        : net == null
+        ? ''
+        : receiptDecimal(net);
+    saleGross.text = !changed && data?['saleGross'] != null
+        ? data['saleGross']
+        : convertPrice(saleNet.text, true);
     // Older count drafts stored a linked net/gross pair. Stock uses net cost.
     final legacyGross = int.tryParse(data?['gross'] ?? '');
     unitCost.text =
@@ -1615,6 +2012,13 @@ class _CountDialogState extends State<_CountDialog> {
       'previousShelf': previousShelf,
       'previousLocationId': previousLocationId,
       'destinationLocationId': w.remote?.locationId(shelf),
+      'observations': true,
+      'originalNet': originalNet,
+      'sourceLot': item?.lot,
+      'sourceExpiry': receiptDay(item?.expiry),
+      'sourceCost': item?.price,
+      'saleNet': saleNet.text,
+      'saleGross': saleGross.text,
       'lot': lot.text,
       'expiry': expiry.text,
       'cost': unitCost.text,
@@ -1628,7 +2032,15 @@ class _CountDialogState extends State<_CountDialog> {
 
   @override
   void dispose() {
-    for (final c in [minimum, lot, expiry, unitCost, amount]) {
+    for (final c in [
+      minimum,
+      lot,
+      expiry,
+      unitCost,
+      amount,
+      saleNet,
+      saleGross,
+    ]) {
       c.dispose();
     }
     super.dispose();
@@ -1659,7 +2071,11 @@ class _CountDialogState extends State<_CountDialog> {
       );
       return;
     }
-    if (w.branch != branch || !w.book.variants.contains(widget.spec)) {
+    if (w.branch != branch ||
+        !w.book.variants.contains(widget.spec) ||
+        (!fresh &&
+            (!w.items.contains(item) ||
+                _countNet(w, widget.spec, item) != originalNet))) {
       showError(
         'Stock has changed. Reopen the count.',
         'Үлдэгдэл өөрчлөгдсөн тул тооллогыг дахин нээнэ үү.',
@@ -1667,6 +2083,49 @@ class _CountDialogState extends State<_CountDialog> {
       return;
     }
     try {
+      final sale = priceValue(saleNet.text);
+      if ((saleNet.text.trim().isNotEmpty ||
+              saleGross.text.trim().isNotEmpty ||
+              originalNet != null) &&
+          (sale == null ||
+              sale > StockBook.maxPrice ||
+              priceValue(saleGross.text) == null)) {
+        showError(
+          'Enter a valid sale price in MNT.',
+          'Борлуулах үнийг төгрөгөөр зөв оруулна уу.',
+        );
+        return;
+      }
+      final printed = expiry.text.trim();
+      final observedDay = _invoiceDay(printed);
+      if (printed.isNotEmpty && observedDay == null) {
+        showError(
+          'Use a valid expiry date in YYYY-MM-DD format.',
+          'Дуусах хугацааг YYYY-MM-DD хэлбэрээр зөв оруулна уу.',
+        );
+        return;
+      }
+      final observedLot = lot.text.trim();
+      if (!fresh && observedLot != item!.lot) {
+        if (observedLot.isEmpty) {
+          showError(
+            'Enter the printed lot number.',
+            'Цувралын дугаарыг оруулна уу.',
+          );
+          return;
+        }
+        if (w.items.any(
+          (other) =>
+              other.spec == widget.spec &&
+              Locations.same(other.lot, observedLot),
+        )) {
+          showError(
+            'This lot exists. Use Choose lot to count its own balance.',
+            'Цуврал бүртгэлтэй байна. Цуврал сонгох товчоор тухайн үлдэгдлийг сонгоно уу.',
+          );
+          return;
+        }
+      }
       DateTime? day = item?.expiry;
       int cost = item?.price ?? price;
       if (fresh) {
@@ -1685,7 +2144,7 @@ class _CountDialogState extends State<_CountDialog> {
           );
           return;
         }
-        final printed = expiry.text.trim();
+
         final sameLot = w.counts
             .draft(branch)
             .where(
@@ -1697,14 +2156,7 @@ class _CountDialogState extends State<_CountDialog> {
             .firstOrNull;
         day = printed.isEmpty
             ? known.firstOrNull?.expiry ?? sameLot?.expiry
-            : expiryDay(printed);
-        if (printed.isNotEmpty && day == null) {
-          showError(
-            'Use a valid expiry date in YYYY-MM-DD format.',
-            'Дуусах хугацааг YYYY-MM-DD хэлбэрээр зөв оруулна уу.',
-          );
-          return;
-        }
+            : observedDay;
         if (known.any((i) => i.expiry != day)) {
           showError(
             'The expiry differs from this lot on another shelf. Check the printed dates.',
@@ -1733,6 +2185,12 @@ class _CountDialogState extends State<_CountDialog> {
         lot: item?.lot ?? lotCode,
         expiry: day,
         price: cost,
+        observedLot: !fresh && observedLot != item!.lot ? observedLot : null,
+        observedExpiry: !fresh && observedDay != item!.expiry
+            ? receiptDay(observedDay)
+            : null,
+        originalNetPrice: originalNet,
+        netPrice: sale,
         minimum: low,
         previousMinimum: previousMinimum,
         before: recorded,
@@ -1755,6 +2213,44 @@ class _CountDialogState extends State<_CountDialog> {
     }
   }
 
+  num? priceValue(String text) {
+    final value = text.trim();
+    if (!RegExp(r'^\d+(?:\.\d+)?$').hasMatch(value)) return null;
+    final result = num.tryParse(value);
+    return result != null && result.isFinite && result >= 0 ? result : null;
+  }
+
+  String convertPrice(String text, bool toGross) {
+    final value = priceValue(text);
+    if (value == null || value > StockBook.maxPrice * 2) return '';
+    final converted = toGross
+        ? value * (100 + vatPercent) / 100
+        : value * 100 / (100 + vatPercent);
+    return receiptDecimal((converted * 100).round() / 100);
+  }
+
+  Widget saleField(bool gross) => TextField(
+    key: ValueKey(gross ? 'count-sale-gross' : 'count-sale-net'),
+    controller: gross ? saleGross : saleNet,
+    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+    textInputAction: TextInputAction.next,
+    style: txt(14),
+    decoration: InputDecoration(
+      floatingLabelBehavior: FloatingLabelBehavior.always,
+      labelText: gross
+          ? t('Sale incl. VAT ($vatPercent%)', 'НӨАТ-тай үнэ ($vatPercent%)')
+          : t('Sale excl. VAT', 'НӨАТ-гүй үнэ'),
+      suffixText: 'MNT',
+      hintText: '—',
+      contentPadding: const EdgeInsets.symmetric(horizontal: 11, vertical: 15),
+    ),
+    onChanged: (s) => setState(() {
+      (gross ? saleNet : saleGross).text = convertPrice(s, !gross);
+      error = null;
+      remember();
+    }),
+  );
+
   Widget field(
     String id,
     String title,
@@ -1768,7 +2264,7 @@ class _CountDialogState extends State<_CountDialog> {
     key: ValueKey(id),
     controller: controller,
     style: txt(14),
-    autofocus: id == 'amount' && !fresh,
+
     keyboardType: numeric ? TextInputType.number : TextInputType.text,
     textInputAction: TextInputAction.next,
     inputFormatters: numeric
@@ -1809,16 +2305,11 @@ class _CountDialogState extends State<_CountDialog> {
   );
 
   Future<void> chooseDate() async {
-    final now = DateUtils.dateOnly(DateTime.now());
-    final selected = expiryDay(expiry.text);
-    final day = await showDatePicker(
-      context: context,
-      firstDate: DateTime(1900),
-      lastDate: DateTime(2200),
-      initialDate:
-          selected == null || selected.year < 1900 || selected.year >= 2200
-          ? now
-          : selected,
+    final day = await _pickWarehouseDay(
+      context,
+      w,
+      t('Expiry date', 'Дуусах огноо'),
+      expiry.text,
     );
     if (mounted && day != null) {
       setState(() {
@@ -1839,6 +2330,26 @@ class _CountDialogState extends State<_CountDialog> {
       title: fresh
           ? t('Count new lot / shelf', 'Шинэ цуврал / тавиур тоолох')
           : t('Stock count', 'Тооллого'),
+      footer: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (error != null) ...[
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 64),
+              child: SingleChildScrollView(
+                child: Text(error!, style: txt(13, FontWeight.w500, red)),
+              ),
+            ),
+            gap(8),
+          ],
+          FilledButton(
+            key: const ValueKey('confirm-operation'),
+            onPressed: save,
+            child: Text(t('Save to draft', 'Ноорогт хадгалах')),
+          ),
+        ],
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -1850,6 +2361,91 @@ class _CountDialogState extends State<_CountDialog> {
             size: 13,
             lines: 3,
           ),
+          if (!fresh) ...[
+            gap(10),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(color: paper, borderRadius: radius(10)),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    [
+                      'LOT ${item!.lot.isEmpty ? "—" : item!.lot}',
+                      '${t("Expiry", "Дуусах хугацаа")} ${date(item!.expiry)}',
+                      previousShelf!.isEmpty
+                          ? t("Unassigned", "Оноогоогүй")
+                          : previousShelf!,
+                    ].join('  ·  '),
+                    style: txt(13, FontWeight.w600, expired(item!) ? red : ink),
+                  ),
+                  label(_countPrice(w, v, item), size: 13, lines: 2),
+                  TextButton.icon(
+                    key: const ValueKey('count-switch-lot'),
+                    onPressed: widget.onSwitch,
+                    icon: const Icon(Icons.swap_horiz_rounded, size: 18),
+                    label: Text(t('Choose lot', 'Цуврал сонгох')),
+                  ),
+                ],
+              ),
+            ),
+            gap(10),
+            Text(
+              w.connected
+                  ? t(
+                      'These details go in the count report. To correct the original lot, expiry or price, use Edit receipt.',
+                      'Эдгээр мэдээлэл тооллогын тайланд хадгалагдана. Цуврал, хугацаа, үнийг эх падаан дээр өөрчлөх бол “Падаан засах” товчийг дарна уу.',
+                    )
+                  : t(
+                      'Lot, expiry and price differences are saved in the count report. Approval updates quantity and shelf.',
+                      'Цуврал, хугацаа, үнийн зөрүү тайланд хадгалагдана. Батлахад тоо болон тавиур шинэчлэгдэнэ.',
+                    ),
+              style: txt(12, FontWeight.w500, muted),
+            ),
+          ],
+          gap(16),
+          group(
+            field(
+              'count-lot',
+              t('Lot number', 'Цувралын дугаар'),
+              lot,
+              hint: fresh ? generated : '—',
+              suffix: ProductScanButton(
+                w: w,
+                key: const ValueKey('count-lot-scan'),
+                onCode: (code) => setState(() {
+                  lot.text = code;
+                  error = null;
+                  remember();
+                }),
+              ),
+            ),
+            field(
+              'count-expiry',
+              t('Expiry', 'Дуусах хугацаа'),
+              expiry,
+              hint: 'YYYY-MM-DD',
+              suffix: IconButton(
+                onPressed: chooseDate,
+                tooltip: t('Choose expiry date', 'Дуусах огноо сонгох'),
+                icon: const Icon(Icons.calendar_today_outlined, size: 17),
+              ),
+            ),
+          ),
+          if (fresh) ...[
+            gap(7),
+            label(
+              t(
+                'Leave lot blank to generate $generated.',
+                'Цуврал хоосон бол $generated үүснэ.',
+              ),
+              size: 12,
+              color: muted,
+              lines: 2,
+            ),
+          ],
+          gap(15),
+          group(saleField(false), saleField(true)),
           gap(15),
           _CatalogPicker(
             key: const ValueKey('count-shelf'),
@@ -1888,35 +2484,6 @@ class _CountDialogState extends State<_CountDialog> {
           ],
           gap(15),
           if (fresh) ...[
-            group(
-              field(
-                'count-lot',
-                t('Lot number', 'Цувралын дугаар'),
-                lot,
-                hint: generated,
-              ),
-              field(
-                'count-expiry',
-                t('Expiry', 'Дуусах хугацаа'),
-                expiry,
-                hint: 'YYYY-MM-DD',
-                suffix: IconButton(
-                  onPressed: chooseDate,
-                  icon: const Icon(Icons.calendar_today_outlined, size: 17),
-                ),
-              ),
-            ),
-            gap(7),
-            label(
-              t(
-                'Leave lot blank to generate $generated.',
-                'Цуврал хоосон бол $generated үүснэ.',
-              ),
-              size: 12,
-              color: muted,
-              lines: 2,
-            ),
-            gap(14),
             field(
               'count-cost',
               t('Unit cost', 'Нэгжийн өртөг'),
@@ -1927,15 +2494,6 @@ class _CountDialogState extends State<_CountDialog> {
             ),
             gap(15),
           ] else ...[
-            Text(
-              [
-                '${t("Current shelf", "Одоогийн тавиур")} ${previousShelf!.isEmpty ? t("Unassigned", "Оноогоогүй") : previousShelf!}',
-                'LOT ${item!.lot.isEmpty ? "—" : item!.lot}',
-                '${t("Expiry", "Дуусах хугацаа")} ${date(item!.expiry)}',
-              ].join('  ·  '),
-              style: txt(14, FontWeight.w600, expired(item!) ? red : ink),
-            ),
-            gap(6),
             if (!w.connected)
               Text(
                 t(
@@ -2029,27 +2587,17 @@ class _CountDialogState extends State<_CountDialog> {
             ),
           ),
           gap(14),
-          if (!w.connected)
-            TextFormField(
-              key: const ValueKey('count-note'),
-              initialValue: note,
-              decoration: InputDecoration(
-                labelText: t('Note (optional)', 'Тайлбар (заавал биш)'),
-              ),
-              onChanged: (s) {
-                note = s;
-                remember();
-              },
+
+          TextFormField(
+            key: const ValueKey('count-note'),
+            initialValue: note,
+            decoration: InputDecoration(
+              labelText: t('Note (optional)', 'Тайлбар (заавал биш)'),
             ),
-          if (error != null) ...[
-            gap(10),
-            Text(error!, style: txt(13, FontWeight.w500, red)),
-          ],
-          gap(17),
-          FilledButton(
-            key: const ValueKey('confirm-operation'),
-            onPressed: save,
-            child: Text(t('Save to draft', 'Ноорогт хадгалах')),
+            onChanged: (s) {
+              note = s;
+              remember();
+            },
           ),
         ],
       ),

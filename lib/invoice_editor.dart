@@ -1,9 +1,11 @@
 part of 'main.dart';
 
 class _InvoiceDetails extends StatefulWidget {
-  const _InvoiceDetails(this.w, this.invoice);
+  const _InvoiceDetails(this.w, this.invoice, {this.editStockId});
   final Workspace w;
   final WarehouseInvoice invoice;
+  // Stock Count supplies a freshly verified complete receipt, never a summary.
+  final String? editStockId;
   @override
   State<_InvoiceDetails> createState() => _InvoiceDetailsState();
 }
@@ -60,6 +62,20 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
   @override
   void initState() {
     super.initState();
+    if (widget.editStockId != null) {
+      if (doc.canEditReceipt &&
+          canEdit &&
+          doc.lines.any((line) => line.stockId == widget.editStockId)) {
+        startEdit();
+      } else {
+        blocked = true;
+        error = t(
+          'Refresh the lot and reopen its receipt.',
+          'Цувралыг шинэчилж, падаанаа дахин нээнэ үү.',
+        );
+      }
+      return;
+    }
     // Resolve even apparently complete summary lines. They may contain today's
     // balance instead of the original quantity or omit other lots.
     if (needsDetails || needsOrder) {
@@ -407,9 +423,22 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
   }
 
   Widget field(String key, String name, {bool amount = false}) {
+    final fieldKey = ValueKey('edit-receipt-$key');
+    final value = changes[key] ?? original[key] ?? '';
+    if (key == 'date' || key.startsWith('expiry-')) {
+      return _DateInput(
+        w: w,
+        inputKey: fieldKey,
+        label: name,
+        value: value,
+        enabled: !busy && !blocked,
+        optional: key.startsWith('expiry-'),
+        onChanged: (text) => update(key, text),
+      );
+    }
     return TextFormField(
-      key: ValueKey('edit-receipt-$key'),
-      initialValue: changes[key] ?? original[key] ?? '',
+      key: fieldKey,
+      initialValue: value,
       enabled: !busy && !blocked,
       keyboardType: amount
           ? TextInputType.numberWithOptions(decimal: doc.remote)
@@ -419,9 +448,6 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
         labelText: name,
         isDense: true,
         floatingLabelBehavior: FloatingLabelBehavior.always,
-        hintText: key == 'date' || key.startsWith('expiry-')
-            ? 'YYYY-MM-DD'
-            : null,
       ),
     );
   }
@@ -620,6 +646,16 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
           Text(doc.note, style: txt(13, FontWeight.w400, muted)),
         ],
         if (editing) ...[
+          if (widget.editStockId != null) ...[
+            gap(10),
+            Text(
+              t(
+                'You are editing the original receipt. After saving, recount any changed lots in your count draft.',
+                'Эх падааныг засаж байна. Хадгалсны дараа тооллогын ноорогт байгаа өөрчлөгдсөн цувралуудыг дахин тоолно уу.',
+              ),
+              style: txt(13, FontWeight.w500, indigo),
+            ),
+          ],
           if (doc.remote &&
               !doc.transfer &&
               doc.lines.any(
@@ -711,7 +747,14 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
               controller: search,
               onChanged: (s) => setState(() => query = s.trim().toLowerCase()),
               decoration: InputDecoration(
-                prefixIcon: const Icon(Icons.search_rounded),
+                prefixIcon: ProductScanButton(
+                  w: w,
+                  key: const ValueKey('scan-invoice-products'),
+                  onCode: (code) {
+                    search.text = code;
+                    setState(() => query = code.trim().toLowerCase());
+                  },
+                ),
                 hintText: t(
                   'Product, variant, REF or lot',
                   'Бараа, хувилбар, REF, цуврал',
@@ -730,9 +773,17 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
     final size = MediaQuery.sizeOf(context);
     final compact = size.width < 560;
     final pad = compact ? 14.0 : 22.0;
+    // Bring the selected lot to the first page without renumbering fields or
+    // reordering the original invoice payload.
+    final target = editing ? widget.editStockId : null;
     final visible = [
+      if (target != null)
+        for (final pair in doc.lines.indexed)
+          if (pair.$2.stockId == target) pair,
       for (final pair in doc.lines.indexed)
-        if (query.isEmpty || pair.$2.search.toLowerCase().contains(query)) pair,
+        if (pair.$2.stockId != target &&
+            (query.isEmpty || pair.$2.search.toLowerCase().contains(query)))
+          pair,
     ];
     return PopScope(
       canPop: !busy,
@@ -788,26 +839,34 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
               ),
               const Divider(height: 1, color: line),
               Expanded(
-                child: ListView.builder(
-                  controller: scroll,
-                  padding: EdgeInsets.symmetric(horizontal: pad),
-                  itemCount:
-                      1 +
-                      visible.length +
-                      (query.isNotEmpty && visible.isEmpty ? 1 : 0),
-                  itemBuilder: (c, index) {
-                    if (index == 0) return summary();
-                    if (visible.isEmpty) {
-                      return Padding(
-                        padding: const EdgeInsets.all(18),
-                        child: Text(
-                          t('No matching products.', 'Тохирох бараа алга.'),
-                        ),
-                      );
-                    }
-                    final (i, row) = visible[index - 1];
-                    return rowCard(row, i);
-                  },
+                child: WarehousePages(
+                  w: w,
+                  id: 'invoice-lines',
+                  rows: visible,
+                  resetKey: (doc.id, query, editing),
+                  bounded: true,
+                  scrollController: scroll,
+                  builder: (page) => ListView.builder(
+                    controller: scroll,
+                    padding: EdgeInsets.symmetric(horizontal: pad),
+                    itemCount:
+                        1 +
+                        page.length +
+                        (query.isNotEmpty && page.isEmpty ? 1 : 0),
+                    itemBuilder: (c, index) {
+                      if (index == 0) return summary();
+                      if (page.isEmpty) {
+                        return Padding(
+                          padding: const EdgeInsets.all(18),
+                          child: Text(
+                            t('No matching products.', 'Тохирох бараа алга.'),
+                          ),
+                        );
+                      }
+                      final (i, row) = page[index - 1];
+                      return rowCard(row, i);
+                    },
+                  ),
                 ),
               ),
               if (error.isNotEmpty)

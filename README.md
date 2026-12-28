@@ -1,6 +1,20 @@
-# Oyudent Warehouse 0.4.12
+# Oyudent Warehouse 0.4.14
 
 One Flutter application serves Oyudent and Centech. Login, inventory, product registration, Add with AI, receipts, transfers, stock counts, reference data and warehouse maps share the same screens.
+
+## Changes in 0.4.14
+
+- In Stock count, choose a variant's **Choose lot** button to see the received lots for your branch. Filter by lot, shelf, expiry or price. A barcode shared by several lots opens the chooser. Each shelf keeps its own unfinished count when you switch.
+- Select **Count** to check the printed lot, pick an expiry date and enter the selling price with or without VAT. The paired amount uses the app's 10% VAT rate. Enter the quantity and choose **Save to draft**. A count report keeps the original stock ID. The report sends the observed expiry and records lot and net price differences in the shelf note for review. Approval updates quantity and shelf.
+- To change receipt details, use **Edit receipt** on the existing lot. The app verifies the stock ID and source receipt, puts the selected line first and requires a separate save. Recount affected drafts after a receipt correction. For unreceived stock, select **Receive new lot** to open a receipt for that variant.
+
+## Changes in 0.4.13
+
+- Stock count (Тооллого) includes the product catalogue, including variants without a balance. Each received lot shows its lot number, expiry and sale price excluding VAT. A dash means a value is missing. A recorded zero price remains zero. A signed-in count requires a received stock record before a quantity can be submitted.
+- Use the scan icon beside a product search to enter a barcode or QR code, paste text or scan with a keyboard-style reader and press Enter. On Windows, Camera opens a temporary local page in your default browser. Allow camera access there. Decoding uses bundled ZXing files and the PC receives only the scanned text. The web app requires HTTPS or localhost for camera access.
+- Search runs across the loaded results before paging. If the server omitted a product's variants, find the product by name and select Load variants before searching by its barcode. In a transfer, scanning a unique available lot adds it to the draft. Multiple matches require a selection.
+- Large lists start at 25 rows. Choose 10, 25, 50 or 100, use the arrows, or select the page number to jump. Counts, invoices and transfers retain draft edits when changing pages.
+- Use the calendar or enter YYYY-MM-DD for invoice, transfer and expiry dates. The selected receipt date is stored in the draft and submitted with the invoice.
 
 ## Changes in 0.4.12
 
@@ -68,7 +82,7 @@ Sign in with your Oyudent account. The app uses the Warehouse 1.7.3 login and ac
 
 While signed in, open Reference data and select a group. The table fetches the branch directory directly, keeping its original names, codes, dates and additional fields. Entries sharing a name remain separate. Product registration needs a supplier code from the authorized partner list. Search by code or by English or Mongolian name. Category search also matches a parent category.
 
-All products includes products with zero stock. Opening a product or selecting it on a receipt requests its variants when the summary list has none. If loading fails, use Retry before trying to add a missing variant. A product with no balance can be registered without receiving stock. On the web, the camera button appears on each receipt line and requires HTTPS or localhost.
+All products includes products with zero stock. Opening a product or selecting it on a receipt requests its variants when the summary list has none. If loading fails, use Retry before trying to add a missing variant. A product with no balance can be registered without receiving stock. Use the scan icon on a receipt line to identify a variant by barcode, REF or lot.
 
 ## Daily work
 

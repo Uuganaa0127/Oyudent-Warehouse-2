@@ -80,10 +80,7 @@ class _TransferState extends State<_TransferForm> {
   ({StockBook stock, InvoiceBook invoices, WarehouseInvoice invoice})? review;
   int get quantity => cart.values.fold<int>(0, (v, e) => v + e.units);
   int get total => cart.values.fold<int>(0, (v, e) => v + e.subtotal);
-  DateTime? get selectedDay {
-    final day = expiryDay(invoiceDay.text);
-    return day != null && day.year >= 1900 && day.year < 2200 ? day : null;
-  }
+  DateTime? get selectedDay => _invoiceDay(invoiceDay.text);
 
   bool get validLines => cart.isNotEmpty && cart.values.every((e) => e.valid);
   bool get valid => validLines && selectedDay != null;
@@ -509,6 +506,7 @@ class _TransferState extends State<_TransferForm> {
     return _CatalogPicker(
       key: const ValueKey('transfer-product'),
       id: 'transfer-product',
+      scanner: w,
       title: t('Product', 'Бараа'),
       hint: t('All products', 'Бүх бараа'),
       options: [
@@ -564,7 +562,16 @@ class _TransferState extends State<_TransferForm> {
           },
           onSubmitted: submitScan,
           decoration: InputDecoration(
-            prefixIcon: const Icon(Icons.qr_code_scanner_rounded, size: 21),
+            prefixIcon: ProductScanButton(
+              w: w,
+              key: const ValueKey('transfer-scan'),
+              onCode: (code) {
+                search.text = code;
+                if (resultScroll.hasClients) resultScroll.jumpTo(0);
+                update(() => warning = '');
+                submitScan(code);
+              },
+            ),
             hintText: t(
               'Scan barcode, REF, product, lot',
               'Баркод, REF, бараа, цуврал',
@@ -601,65 +608,73 @@ class _TransferState extends State<_TransferForm> {
                     color: muted,
                   ),
                 )
-              : ListView.separated(
-                  controller: resultScroll,
-                  itemCount: rows.length,
-                  separatorBuilder: (_, _) =>
-                      const Divider(height: 1, color: line),
-                  itemBuilder: (c, index) {
-                    final item = rows[index];
-                    final picked = cart[item.id]?.units ?? 0;
-                    return Material(
-                      color: picked > 0 ? soft : white,
-                      borderRadius: radius(9),
-                      child: InkWell(
-                        key: ValueKey('transfer-add-${item.id}'),
-                        onTap: () => add(item),
+              : WarehousePages(
+                  w: w,
+                  id: 'transfer-lots',
+                  rows: rows,
+                  resetKey: (query, brand, productId),
+                  bounded: true,
+                  scrollController: resultScroll,
+                  builder: (page) => ListView.separated(
+                    controller: resultScroll,
+                    itemCount: page.length,
+                    separatorBuilder: (_, _) =>
+                        const Divider(height: 1, color: line),
+                    itemBuilder: (c, index) {
+                      final item = page[index];
+                      final picked = cart[item.id]?.units ?? 0;
+                      return Material(
+                        color: picked > 0 ? soft : white,
                         borderRadius: radius(9),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 9,
-                            vertical: 13,
-                          ),
-                          child: Row(
-                            children: [
-                              Expanded(child: product(item)),
-                              gap(7),
-                              Column(
-                                crossAxisAlignment: CrossAxisAlignment.end,
-                                children: [
-                                  Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      if (picked > 0)
-                                        label(
-                                          '× $picked',
-                                          size: 12,
+                        child: InkWell(
+                          key: ValueKey('transfer-add-${item.id}'),
+                          onTap: () => add(item),
+                          borderRadius: radius(9),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 9,
+                              vertical: 13,
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(child: product(item)),
+                                gap(7),
+                                Column(
+                                  crossAxisAlignment: CrossAxisAlignment.end,
+                                  children: [
+                                    Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        if (picked > 0)
+                                          label(
+                                            '× $picked',
+                                            size: 12,
+                                            color: indigo,
+                                            weight: FontWeight.w700,
+                                          ),
+                                        gap(3),
+                                        const Icon(
+                                          Icons.add_circle_outline_rounded,
                                           color: indigo,
-                                          weight: FontWeight.w700,
+                                          size: 21,
                                         ),
-                                      gap(3),
-                                      const Icon(
-                                        Icons.add_circle_outline_rounded,
-                                        color: indigo,
-                                        size: 21,
-                                      ),
-                                    ],
-                                  ),
-                                  gap(6),
-                                  label(
-                                    t('${item.qty} left', '${item.qty} ш'),
-                                    size: 12,
-                                    color: muted,
-                                  ),
-                                ],
-                              ),
-                            ],
+                                      ],
+                                    ),
+                                    gap(6),
+                                    label(
+                                      t('${item.qty} left', '${item.qty} ш'),
+                                      size: 12,
+                                      color: muted,
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
                           ),
                         ),
-                      ),
-                    );
-                  },
+                      );
+                    },
+                  ),
                 ),
         ),
       ],
@@ -803,18 +818,15 @@ class _TransferState extends State<_TransferForm> {
   }
 
   Future<void> chooseDay() async {
-    final day = await showDatePicker(
-      context: context,
-      initialDate: selectedDay ?? DateTime.now(),
-      firstDate: DateTime(1900),
-      lastDate: DateTime(2199, 12, 31),
-      helpText: t('Invoice date', 'Падааны огноо'),
-      cancelText: t('Cancel', 'Болих'),
-      confirmText: t('Select', 'Сонгох'),
+    final day = await _pickWarehouseDay(
+      context,
+      w,
+      t('Invoice date', 'Падааны огноо'),
+      invoiceDay.text,
     );
     if (mounted && day != null) {
       update(() {
-        invoiceDay.text = date(day);
+        invoiceDay.text = receiptDay(day);
         warning = '';
       });
     }
@@ -904,7 +916,15 @@ class _TransferState extends State<_TransferForm> {
           ),
         )
       else
-        for (final row in cart.values) entry(row),
+        WarehousePages(
+          w: w,
+          id: 'transfer-cart',
+          rows: cart.values.toList(),
+          resetKey: w.branch,
+          followAppends: true,
+          builder: (page) =>
+              Column(children: [for (final row in page) entry(row)]),
+        ),
       gap(7),
       TextField(
         controller: note,
@@ -946,48 +966,62 @@ class _TransferState extends State<_TransferForm> {
         ),
       ),
       gap(14),
-      for (final (index, l) in invoice.lines.indexed) ...[
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
+      WarehousePages(
+        w: w,
+        id: 'transfer-review',
+        rows: invoice.lines.indexed.toList(),
+        resetKey: invoice.number,
+        builder: (page) => Column(
           children: [
-            Expanded(
-              child: Column(
+            for (final (index, l) in page) ...[
+              Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  label(
-                    '${index + 1}. ${l.name}',
-                    size: 15,
-                    weight: FontWeight.w700,
-                    lines: 3,
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        label(
+                          '${index + 1}. ${l.name}',
+                          size: 15,
+                          weight: FontWeight.w700,
+                          lines: 3,
+                        ),
+                        gap(4),
+                        label(
+                          '${l.ref} · ${l.variant}',
+                          color: indigo,
+                          lines: 2,
+                        ),
+                        gap(5),
+                        Text(
+                          '${l.quantity} × ${cash(l.price)} = ${cash(l.total)}',
+                          style: txt(14, FontWeight.w700),
+                        ),
+                        gap(5),
+                        Text(
+                          [
+                            if (l.lot.isNotEmpty) 'LOT ${l.lot}',
+                            if (l.expiry != null) date(l.expiry),
+                            t(
+                              'Shelf ${l.sourceShelf} to ${l.shelf}',
+                              'Тавиур ${l.sourceShelf} → ${l.shelf}',
+                            ),
+                          ].join('  ·  '),
+                          style: txt(13, FontWeight.w500, muted),
+                        ),
+                      ],
+                    ),
                   ),
-                  gap(4),
-                  label('${l.ref} · ${l.variant}', color: indigo, lines: 2),
-                  gap(5),
-                  Text(
-                    '${l.quantity} × ${cash(l.price)} = ${cash(l.total)}',
-                    style: txt(14, FontWeight.w700),
-                  ),
-                  gap(5),
-                  Text(
-                    [
-                      if (l.lot.isNotEmpty) 'LOT ${l.lot}',
-                      if (l.expiry != null) date(l.expiry),
-                      t(
-                        'Shelf ${l.sourceShelf} to ${l.shelf}',
-                        'Тавиур ${l.sourceShelf} → ${l.shelf}',
-                      ),
-                    ].join('  ·  '),
-                    style: txt(13, FontWeight.w500, muted),
-                  ),
+                  gap(9),
+                  badge('× ${l.quantity}', indigo),
                 ],
               ),
-            ),
-            gap(9),
-            badge('× ${l.quantity}', indigo),
+              const Divider(height: 26, color: line),
+            ],
           ],
         ),
-        const Divider(height: 26, color: line),
-      ],
+      ),
       if (invoice.note.isNotEmpty)
         Text(invoice.note, style: txt(13, FontWeight.w500, muted)),
     ],

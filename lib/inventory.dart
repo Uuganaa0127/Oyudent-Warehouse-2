@@ -440,10 +440,21 @@ extension _Inventory on _HomeState {
                       ),
                     ],
                   ),
-                  for (final lots in variants.values) ...[
-                    if (lots != variants.values.first) gap(10),
-                    _variantGroup(lots, width),
-                  ],
+                  WarehousePages(
+                    w: w,
+                    id: 'inventory-variants-${p.id}',
+                    rows: variants.values.toList(),
+                    resetKey: (query, p.id, filter),
+                    builder: (page) => Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final lots in page) ...[
+                          if (lots != page.first) gap(10),
+                          _variantGroup(lots, width),
+                        ],
+                      ],
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -606,7 +617,15 @@ extension _Inventory on _HomeState {
                 ],
               ),
             ),
-          for (final i in lots) _locationRow(i, width),
+          WarehousePages(
+            w: w,
+            id: 'inventory-lots-${lots.first.spec.id}',
+            rows: lots,
+            resetKey: (query, lots.first.spec.id, filter),
+            builder: (page) => Column(
+              children: [for (final i in page) _locationRow(i, width)],
+            ),
+          ),
         ],
       ),
     );
@@ -858,7 +877,11 @@ extension _Inventory on _HomeState {
               'Search by transaction, product, REF or note',
               'Гүйлгээ, бараа, REF, тайлбар хайх',
             ),
-            prefixIcon: const Icon(Icons.search_rounded, color: muted),
+            prefixIcon: ProductScanButton(
+              w: w,
+              key: const ValueKey('activity-scan'),
+              onCode: (code) => update(() => historySearch.text = code),
+            ),
             suffixIcon: q.isEmpty
                 ? null
                 : IconButton(
@@ -888,7 +911,13 @@ extension _Inventory on _HomeState {
           ],
         ),
         gap(18),
-        movementList(logs, width),
+        WarehousePages(
+          w: w,
+          id: 'activity',
+          rows: logs,
+          resetKey: (q, historyFilter),
+          builder: (page) => movementList(page, width, total: logs.length),
+        ),
       ],
     );
   }
@@ -897,11 +926,15 @@ extension _Inventory on _HomeState {
     List<Movement> logs,
     double width, {
     bool preview = false,
+    int? total,
   }) {
     final slim = width < 650;
     final heading = preview
         ? t('Recent activity', 'Сүүлийн хөдөлгөөн')
-        : t('${logs.length} transactions', '${logs.length} гүйлгээ');
+        : t(
+            '${total ?? logs.length} transactions',
+            '${total ?? logs.length} гүйлгээ',
+          );
     return Panel(
       pad: 0,
       Column(

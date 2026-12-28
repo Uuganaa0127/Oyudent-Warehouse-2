@@ -21,7 +21,7 @@ class _InvoicesState extends State<_InvoicesPage> {
   String t(String en, String mn) => w.t(en, mn);
   String query = '', brand = '';
   final search = TextEditingController();
-  int limit = 24;
+
   @override
   void dispose() {
     search.dispose();
@@ -33,7 +33,6 @@ class _InvoicesState extends State<_InvoicesPage> {
     setState(() {
       query = '';
       brand = '';
-      limit = 24;
     });
   }
 
@@ -290,10 +289,16 @@ class _InvoicesState extends State<_InvoicesPage> {
                 controller: search,
                 onChanged: (s) => setState(() {
                   query = s;
-                  limit = 24;
                 }),
                 decoration: InputDecoration(
-                  prefixIcon: const Icon(Icons.search_rounded),
+                  prefixIcon: ProductScanButton(
+                    w: w,
+                    key: const ValueKey('invoice-scan'),
+                    onCode: (v) {
+                      search.text = v;
+                      setState(() => query = v);
+                    },
+                  ),
                   hintText: t(
                     'Invoice number, brand, lot or REF',
                     'Падааны дугаар, брэнд, цуврал, REF',
@@ -313,7 +318,6 @@ class _InvoicesState extends State<_InvoicesPage> {
                 brands,
                 (v) => setState(() {
                   brand = v;
-                  limit = 24;
                 }),
               ),
             ),
@@ -328,31 +332,33 @@ class _InvoicesState extends State<_InvoicesPage> {
               weight: FontWeight.w700,
             ),
             gap(9),
-            Panel(
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (rows.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.all(32),
-                      child: Text(
-                        t('No invoices found.', 'Падаан олдсонгүй.'),
-                        textAlign: TextAlign.center,
-                        style: txt(14, FontWeight.w500, muted),
+            WarehousePages(
+              w: w,
+              id: transfer ? 'transfers' : 'receipts',
+              rows: rows,
+              resetKey: (query, brand),
+              builder: (page) => Panel(
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (rows.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.all(32),
+                        child: Text(
+                          t('No invoices found.', 'Падаан олдсонгүй.'),
+                          textAlign: TextAlign.center,
+                          style: txt(14, FontWeight.w500, muted),
+                        ),
                       ),
-                    ),
-                  for (final i in rows.take(limit)) ...[
-                    if (i != rows.first) const Divider(height: 1, color: line),
-                    invoice(i, narrow),
+                    for (final i in page) ...[
+                      if (i != page.first)
+                        const Divider(height: 1, color: line),
+                      invoice(i, narrow),
+                    ],
                   ],
-                  if (rows.length > limit)
-                    TextButton(
-                      onPressed: () => setState(() => limit += 24),
-                      child: Text(t('Show more', 'Цааш үзэх')),
-                    ),
-                ],
+                ),
+                pad: 0,
               ),
-              pad: 0,
             ),
           ],
         );

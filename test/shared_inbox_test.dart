@@ -228,16 +228,21 @@ void main() {
       await b.syncInbox();
       a.incomingPending.single
         ..['supplier'] = 'From A'
+        ..['invoiceDate'] = '2026-12-20'
         ..['changed'] = true;
       b.incomingPending.single
         ..['supplier'] = 'From B'
+        ..['invoiceDate'] = '2026-12-21'
         ..['changed'] = true;
       await a.syncInbox();
       await b.syncInbox();
       final entry = b.incomingPending.single;
       expect(entry['supplier'], 'From A');
+      expect(entry['invoiceDate'], '2026-12-20');
       expect(entry['issue'], 'stale');
-      expect(b.drafts['incoming:oyudent:${entry['id']}']['supplier'], 'From B');
+      final draft = b.drafts['incoming:oyudent:${entry['id']}'];
+      expect(draft['supplier'], 'From B');
+      expect(draft['invoiceDate'], '2026-12-21');
 
       b.arrivals.add(invoice('IN-1', id: '1800000000'));
       await b.syncInbox();

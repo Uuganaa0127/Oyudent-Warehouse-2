@@ -443,10 +443,14 @@ extension _FullCatalog on _HomeState {
                   icon: const Icon(Icons.add_rounded),
                   label: Text(t('Add variant', 'Хувилбар нэмэх')),
                 ),
-              Builder(
-                builder: (_) => Column(
+              WarehousePages(
+                w: w,
+                id: 'catalog-variants-${p.id}',
+                rows: specs,
+                resetKey: (p.id, query),
+                builder: (page) => Column(
                   children: [
-                    for (final v in specs)
+                    for (final v in page)
                       _catalogVariant(v, holdings[v.id] ?? [], width),
                   ],
                 ),
@@ -564,7 +568,7 @@ extension _FullCatalog on _HomeState {
               ),
               TextButton.icon(
                 key: ValueKey('count-${v.id}'),
-                onPressed: () => countStock(v.id),
+                onPressed: () => go(_Page.count, _Filter.all, null, v.id),
                 icon: const Icon(Icons.fact_check_outlined, size: 17),
                 label: Text(t('Count', 'Тоолох')),
               ),
@@ -612,63 +616,76 @@ extension _FullCatalog on _HomeState {
               t('No pending registration requests.', 'Бүртгэх хүсэлт алга.'),
               style: txt(14, FontWeight.w400, muted),
             ),
-          for (final request in entries) ...[
-            if (entries.first != request)
-              const Divider(height: 12, color: line),
-            InkWell(
-              key: ValueKey('request-${request.id}'),
-              borderRadius: radius(8),
-              onTap: () => Navigator.pop(picker, request),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 9),
-                child: Row(
-                  children: [
-                    if (request.photos.isNotEmpty)
-                      _Photo(request.photos.first, size: 50)
-                    else
-                      tileIcon(Icons.markunread_mailbox_outlined, indigo),
-                    gap(12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+          WarehousePages(
+            w: w,
+            id: 'registration-requests',
+            rows: entries,
+            resetKey: w.branch,
+            builder: (page) => Column(
+              children: [
+                for (final request in page) ...[
+                  if (page.first != request)
+                    const Divider(height: 12, color: line),
+                  InkWell(
+                    key: ValueKey('request-${request.id}'),
+                    borderRadius: radius(8),
+                    onTap: () => Navigator.pop(picker, request),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 9),
+                      child: Row(
                         children: [
-                          label(
-                            request.name.isEmpty
-                                ? t('Unregistered product', 'Бүртгэлгүй бараа')
-                                : request.name,
-                            weight: FontWeight.w700,
-                            lines: 2,
+                          if (request.photos.isNotEmpty)
+                            _Photo(request.photos.first, size: 50)
+                          else
+                            tileIcon(Icons.markunread_mailbox_outlined, indigo),
+                          gap(12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                label(
+                                  request.name.isEmpty
+                                      ? t(
+                                          'Unregistered product',
+                                          'Бүртгэлгүй бараа',
+                                        )
+                                      : request.name,
+                                  weight: FontWeight.w700,
+                                  lines: 2,
+                                ),
+                                gap(3),
+                                label(
+                                  [
+                                    date(request.time),
+                                    request.note,
+                                  ].where((v) => v.isNotEmpty).join(' · '),
+                                  size: 12,
+                                  color: muted,
+                                  lines: 2,
+                                ),
+                              ],
+                            ),
                           ),
-                          gap(3),
+                          gap(4),
                           label(
-                            [
-                              date(request.time),
-                              request.note,
-                            ].where((v) => v.isNotEmpty).join(' · '),
-                            size: 12,
-                            color: muted,
-                            lines: 2,
+                            t('Register', 'Бүртгэх'),
+                            size: 13,
+                            color: indigo,
+                            weight: FontWeight.w700,
+                          ),
+                          const Icon(
+                            Icons.chevron_right_rounded,
+                            color: indigo,
+                            size: 18,
                           ),
                         ],
                       ),
                     ),
-                    gap(4),
-                    label(
-                      t('Register', 'Бүртгэх'),
-                      size: 13,
-                      color: indigo,
-                      weight: FontWeight.w700,
-                    ),
-                    const Icon(
-                      Icons.chevron_right_rounded,
-                      color: indigo,
-                      size: 18,
-                    ),
-                  ],
-                ),
-              ),
+                  ),
+                ],
+              ],
             ),
-          ],
+          ),
         ],
       );
 

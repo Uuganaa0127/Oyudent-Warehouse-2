@@ -17,7 +17,6 @@ class _BrandLearningState extends State<BrandLearning> {
   String t(String en, String mn) => w.t(en, mn);
   final search = TextEditingController();
   var view = _LanguageView.approved;
-  int limit = 16;
 
   @override
   void dispose() {
@@ -331,7 +330,6 @@ class _BrandLearningState extends State<BrandLearning> {
                   onSelected: (_) => setState(() {
                     if (view != option) search.clear();
                     view = option;
-                    limit = 16;
                   }),
                 ),
             ],
@@ -340,16 +338,21 @@ class _BrandLearningState extends State<BrandLearning> {
           TextField(
             key: const ValueKey('learning-search'),
             controller: search,
-            onChanged: (_) => setState(() => limit = 16),
+            onChanged: (_) => setState(() {}),
             decoration: InputDecoration(
               hintText: t('Search', 'Хайх'),
-              prefixIcon: const Icon(Icons.search_rounded),
+              prefixIcon: view == _LanguageView.glossary
+                  ? const Icon(Icons.search_rounded)
+                  : ProductScanButton(
+                      w: w,
+                      key: const ValueKey('learning-scan'),
+                      onCode: (code) => setState(() => search.text = code),
+                    ),
               suffixIcon: search.text.isEmpty
                   ? null
                   : IconButton(
                       onPressed: () => setState(() {
                         search.clear();
-                        limit = 16;
                       }),
                       icon: const Icon(Icons.close_rounded),
                     ),
@@ -395,13 +398,18 @@ class _BrandLearningState extends State<BrandLearning> {
                     },
               style: txt(13, FontWeight.w400, muted),
             ),
-          for (final (row, revision) in results.take(limit))
-            entry(row, revision),
-          if (results.length > limit)
-            TextButton(
-              onPressed: () => setState(() => limit += 16),
-              child: Text(t('Show more', 'Цааш үзэх')),
+          WarehousePages(
+            w: w,
+            id: 'learning',
+            rows: results,
+            resetKey: (search.text, view),
+            builder: (page) => Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final (row, revision) in page) entry(row, revision),
+              ],
             ),
+          ),
         ],
       );
     },

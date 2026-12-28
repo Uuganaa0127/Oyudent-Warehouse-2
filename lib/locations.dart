@@ -2601,7 +2601,14 @@ class _LocationExplorerState extends State<_LocationExplorer> {
             'Find product, REF, lot or shelf',
             'Бараа, REF, цуврал, тавиур хайх',
           ),
-          prefixIcon: const Icon(Icons.search_rounded, size: 21, color: muted),
+          prefixIcon: ProductScanButton(
+            w: w,
+            key: const ValueKey('location-scan'),
+            onCode: (code) {
+              query.text = code;
+              search();
+            },
+          ),
           suffixIcon: query.text.isEmpty
               ? null
               : IconButton(
@@ -2954,110 +2961,122 @@ class _LocationExplorerState extends State<_LocationExplorer> {
                           ),
                         ),
                       )
-                    : Scrollbar(
-                        controller: rows,
-                        thumbVisibility: !narrow,
-                        child: ListView.separated(
+                    : WarehousePages(
+                        w: w,
+                        id: 'locations',
+                        rows: filtered,
+                        resetKey: (
+                          query.text,
+                          shelfOnly,
+                          shelfOnly ? selected : null,
+                        ),
+                        bounded: true,
+                        scrollController: rows,
+                        builder: (page) => Scrollbar(
                           controller: rows,
-                          primary: false,
-                          itemCount: filtered.length,
-                          separatorBuilder: (_, _) => const Divider(
-                            height: 1,
-                            indent: 14,
-                            endIndent: 14,
-                          ),
-                          itemBuilder: (context, idx) {
-                            final i = filtered[idx];
-                            final active = focusedItem == i.id;
-                            return Material(
-                              color: active ? soft : white,
-                              child: InkWell(
-                                key: ValueKey('locate-${i.id}'),
-                                onTap: () {
-                                  FocusScope.of(context).unfocus();
-                                  setState(() => locate(i));
-                                  if (compact &&
-                                      mapKey.currentContext != null) {
-                                    Scrollable.ensureVisible(
-                                      mapKey.currentContext!,
-                                      alignment: .3,
-                                      duration: const Duration(
-                                        milliseconds: 260,
-                                      ),
-                                      curve: Curves.easeOut,
-                                    );
-                                  }
-                                },
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 13,
-                                    vertical: 12,
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      itemIcon(i),
-                                      gap(10),
-                                      Expanded(
-                                        child: Column(
+                          thumbVisibility: !narrow,
+                          child: ListView.separated(
+                            controller: rows,
+                            primary: false,
+                            itemCount: page.length,
+                            separatorBuilder: (_, _) => const Divider(
+                              height: 1,
+                              indent: 14,
+                              endIndent: 14,
+                            ),
+                            itemBuilder: (context, idx) {
+                              final i = page[idx];
+                              final active = focusedItem == i.id;
+                              return Material(
+                                color: active ? soft : white,
+                                child: InkWell(
+                                  key: ValueKey('locate-${i.id}'),
+                                  onTap: () {
+                                    FocusScope.of(context).unfocus();
+                                    setState(() => locate(i));
+                                    if (compact &&
+                                        mapKey.currentContext != null) {
+                                      Scrollable.ensureVisible(
+                                        mapKey.currentContext!,
+                                        alignment: .3,
+                                        duration: const Duration(
+                                          milliseconds: 260,
+                                        ),
+                                        curve: Curves.easeOut,
+                                      );
+                                    }
+                                  },
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 13,
+                                      vertical: 12,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        itemIcon(i),
+                                        gap(10),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              label(
+                                                w.mn &&
+                                                        i
+                                                            .product
+                                                            .mongolianName
+                                                            .isNotEmpty
+                                                    ? i.product.mongolianName
+                                                    : i.name,
+                                                weight: FontWeight.w700,
+                                                lines: 2,
+                                                size: 13.5,
+                                              ),
+                                              label(
+                                                [i.ref, i.variant, i.lot]
+                                                    .where((s) => s.isNotEmpty)
+                                                    .join(' · '),
+                                                lines: 2,
+                                                size: 12,
+                                                color: muted,
+                                              ),
+                                              gap(3),
+                                              label(
+                                                '${siteLabel(sites.warehouseFor(w.branch, i.shelf))}  /  ${i.shelf}',
+                                                color: indigo,
+                                                size: 12,
+                                                weight: FontWeight.w700,
+                                                lines: 2,
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        gap(6),
+                                        Column(
                                           crossAxisAlignment:
-                                              CrossAxisAlignment.start,
+                                              CrossAxisAlignment.end,
                                           children: [
                                             label(
-                                              w.mn &&
-                                                      i
-                                                          .product
-                                                          .mongolianName
-                                                          .isNotEmpty
-                                                  ? i.product.mongolianName
-                                                  : i.name,
+                                              nf.format(i.qty),
                                               weight: FontWeight.w700,
-                                              lines: 2,
-                                              size: 13.5,
+                                              color: i.qty == 0 ? muted : ink,
                                             ),
-                                            label(
-                                              [i.ref, i.variant, i.lot]
-                                                  .where((s) => s.isNotEmpty)
-                                                  .join(' · '),
-                                              lines: 2,
-                                              size: 12,
-                                              color: muted,
-                                            ),
-                                            gap(3),
-                                            label(
-                                              '${siteLabel(sites.warehouseFor(w.branch, i.shelf))}  /  ${i.shelf}',
+                                            Icon(
+                                              active
+                                                  ? Icons.location_on_rounded
+                                                  : Icons.location_on_outlined,
                                               color: indigo,
-                                              size: 12,
-                                              weight: FontWeight.w700,
-                                              lines: 2,
+                                              size: 18,
                                             ),
                                           ],
                                         ),
-                                      ),
-                                      gap(6),
-                                      Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.end,
-                                        children: [
-                                          label(
-                                            nf.format(i.qty),
-                                            weight: FontWeight.w700,
-                                            color: i.qty == 0 ? muted : ink,
-                                          ),
-                                          Icon(
-                                            active
-                                                ? Icons.location_on_rounded
-                                                : Icons.location_on_outlined,
-                                            color: indigo,
-                                            size: 18,
-                                          ),
-                                        ],
-                                      ),
-                                    ],
+                                      ],
+                                    ),
                                   ),
                                 ),
-                              ),
-                            );
-                          },
+                              );
+                            },
+                          ),
                         ),
                       ),
               ),

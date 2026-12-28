@@ -392,23 +392,28 @@ class _LearningSettings extends StatelessWidget {
                     context: context,
                     builder: (c) => _Sheet(
                       title: t('Reviewed matches', 'Шалгасан тулгалт'),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          for (final pair
-                              in l.examples.entries.toList().reversed) ...[
-                            label(pair.key, lines: 3),
-                            label(
-                              w.book.variants
-                                      .where((v) => v.id == pair.value)
-                                      .firstOrNull
-                                      ?.ref ??
-                                  '—',
-                              color: indigo,
-                            ),
-                            const Divider(height: 20, color: line),
+                      child: WarehousePages(
+                        w: w,
+                        id: 'reviewed-matches',
+                        rows: l.examples.entries.toList().reversed.toList(),
+                        resetKey: w.branch,
+                        builder: (page) => Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            for (final pair in page) ...[
+                              label(pair.key, lines: 3),
+                              label(
+                                w.book.variants
+                                        .where((v) => v.id == pair.value)
+                                        .firstOrNull
+                                        ?.ref ??
+                                    '—',
+                                color: indigo,
+                              ),
+                              const Divider(height: 20, color: line),
+                            ],
                           ],
-                        ],
+                        ),
                       ),
                     ),
                   ),

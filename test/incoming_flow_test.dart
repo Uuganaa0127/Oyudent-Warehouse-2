@@ -123,17 +123,25 @@ void main() {
         await type(key('pending-search'), 'unknown invoice');
         expect(key('open-$invoice'), findsNothing);
         await type(key('pending-search'), lot.toLowerCase());
+        // A shared invoice can be refreshed in place while its form is open.
+        w.incomingPending.single['version'] = 3;
         await tap(key('open-$invoice'));
+        w.incomingPending.single['version'] = 4;
         expect(value(field('Quantity')), '5');
+        await type(field('Invoice date'), '2024-02-29');
         await type(field('Quantity'), '4');
         await type(key('receipt-sale-cost-0'), '2000');
         expect(value(key('receipt-sale-gross-0')), '2200');
         await tap(key('save-incoming'));
+        expect(w.incomingPending.single['invoiceDate'], '2024-02-29');
+        expect(w.incomingPending.single['version'], 3);
+        expect(w.incomingPending.single['changed'], isTrue);
         expect(w.incomingPending.single['rows'].single['qty'], '4');
         expect(w.incomingPending.single['rows'].single['salePrice'], '2000');
         expect(jsonEncode(w.book), initial);
 
         await tap(key('open-$invoice'));
+        expect(value(field('Invoice date')), '2024-02-29');
         expect(value(key('receipt-sale-cost-0')), '2000');
         await type(field('Quantity'), '3');
         await type(key('receipt-sale-gross-0'), '3300');

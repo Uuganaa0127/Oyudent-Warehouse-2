@@ -170,9 +170,15 @@ void main() {
       await tester.enterText(key('receipt-cost-0'), '800');
       await tap(key('shelf-0'));
       await tap(key('option-shelf-C-1-1'));
+      await tester.enterText(key('invoice-date'), '2025-02-29');
+      await tap(key('save-incoming'));
+      expect(find.textContaining('valid invoice date'), findsOneWidget);
+      expect(model.incomingPending, isEmpty);
+      await tester.enterText(key('invoice-date'), '2024-02-29');
       await tap(key('save-incoming'));
       expect(writes, isEmpty);
       expect(model.incomingPending.single['number'], 'ARR');
+      expect(model.incomingPending.single['invoiceDate'], '2024-02-29');
       await tap(key('open-ARR'));
       reject = '/in-invoice/';
       await tap(key('post-invoice'));
@@ -182,6 +188,7 @@ void main() {
       reject = '/branch/ref';
       await tap(key('post-invoice'));
       expect(writes, hasLength(2));
+      expect(jsonDecode(writes.last.body)['in_invoice_date'], '2024-02-29');
       expect(model.incomingPending, isEmpty);
       expect(model.drafts, isEmpty);
       expect(model.onlineError, isNotEmpty);

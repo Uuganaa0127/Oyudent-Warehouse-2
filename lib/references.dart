@@ -149,7 +149,7 @@ class _ReferencesState extends State<_ReferencesPage> {
     'unit': 'PRODUCT_UNIT',
   };
   String field = 'manufacturer', query = '';
-  int count = 25, revision = 0, request = 0;
+  int revision = 0, request = 0;
   ConnectedStock? source;
   DateTimeRange? dates;
   List<_DirectoryValue> rows = const [];
@@ -185,7 +185,6 @@ class _ReferencesState extends State<_ReferencesPage> {
   }
 
   void resetSearch() {
-    count = 25;
     revision++;
     query = '';
     dates = null;
@@ -230,6 +229,7 @@ class _ReferencesState extends State<_ReferencesPage> {
     final current = field;
     final range = await showDateRangePicker(
       context: context,
+      calendarDelegate: const _WarehouseCalendar(),
       firstDate: DateTime(2000),
       lastDate: DateTime.now(),
       initialDateRange: dates,
@@ -237,7 +237,6 @@ class _ReferencesState extends State<_ReferencesPage> {
     if (!mounted || current != field || range == null) return;
     setState(() {
       dates = range;
-      count = 25;
     });
   }
 
@@ -579,7 +578,6 @@ class _ReferencesState extends State<_ReferencesPage> {
                       key: ValueKey((field, revision)),
                       onChanged: (v) => setState(() {
                         query = v.toLowerCase().trim();
-                        count = 25;
                       }),
                       decoration: InputDecoration(
                         prefixIcon: const Icon(Icons.search_rounded),
@@ -613,7 +611,6 @@ class _ReferencesState extends State<_ReferencesPage> {
                     label: Text('${date(range.start)} – ${date(range.end)}'),
                     onDeleted: () => setState(() {
                       dates = null;
-                      count = 25;
                     }),
                   ),
                 ),
@@ -636,46 +633,61 @@ class _ReferencesState extends State<_ReferencesPage> {
                 gap(8),
                 if (size == 0)
                   Text(t('No matching values.', 'Тохирох утга олдсонгүй.')),
-                for (final row in records.take(
-                  field == "manufacturer" ? size : count,
-                )) ...[
-                  const Divider(height: 1, color: line),
-                  item(
-                    row.name.isNotEmpty
-                        ? row.name
-                        : (row.code.isNotEmpty ? row.code : row.id),
-                    [
-                      row.parentName,
-                      if (row.parentName != row.parent) row.parent,
-                      row.code,
-                      if (row.row['origin'] == 'supplier')
-                        t('Supplier', 'Нийлүүлэгч'),
-                      if (row.row['origin'] == 'product')
-                        t('From catalog', 'Барааны бүртгэлээс'),
-                      row.shortDate,
-                    ],
-                    row: row,
+                if (w.connected)
+                  WarehousePages(
+                    w: w,
+                    id: 'refs-$field',
+                    rows: records,
+                    resetKey: (field, query, dates),
+                    builder: (page) => Column(
+                      children: [
+                        for (final row in page) ...[
+                          const Divider(height: 1, color: line),
+                          item(
+                            row.name.isNotEmpty
+                                ? row.name
+                                : (row.code.isNotEmpty ? row.code : row.id),
+                            [
+                              row.parentName,
+                              if (row.parentName != row.parent) row.parent,
+                              row.code,
+                              if (row.row['origin'] == 'supplier')
+                                t('Supplier', 'Нийлүүлэгч'),
+                              if (row.row['origin'] == 'product')
+                                t('From catalog', 'Барааны бүртгэлээс'),
+                              row.shortDate,
+                            ],
+                            row: row,
+                          ),
+                        ],
+                      ],
+                    ),
                   ),
-                ],
-                for (final option in filtered.take(count)) ...[
-                  const Divider(height: 1, color: line),
-                  item(
-                    field == 'category'
-                        ? w.category(option.value)
-                        : option.title(w.mn),
-                    [
-                      if (field == 'category')
-                        w.refs.parent(option.value, w.branch),
-                      if (option.mn != option.en) option.title(!w.mn),
-                    ],
-                    local: option.value,
-                    canRemove: field != 'category' || local.length > 1,
-                  ),
-                ],
-                if (size > count && !(w.connected && field == "manufacturer"))
-                  TextButton(
-                    onPressed: () => setState(() => count += 25),
-                    child: Text(t('Show more', 'Цааш үзэх')),
+                if (!w.connected)
+                  WarehousePages(
+                    w: w,
+                    id: 'refs-$field',
+                    rows: filtered,
+                    resetKey: (field, query),
+                    builder: (page) => Column(
+                      children: [
+                        for (final option in page) ...[
+                          const Divider(height: 1, color: line),
+                          item(
+                            field == 'category'
+                                ? w.category(option.value)
+                                : option.title(w.mn),
+                            [
+                              if (field == 'category')
+                                w.refs.parent(option.value, w.branch),
+                              if (option.mn != option.en) option.title(!w.mn),
+                            ],
+                            local: option.value,
+                            canRemove: field != 'category' || local.length > 1,
+                          ),
+                        ],
+                      ],
+                    ),
                   ),
               ],
             ],

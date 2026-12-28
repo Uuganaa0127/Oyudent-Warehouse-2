@@ -20,6 +20,7 @@ class _Fixture {
   final posts = <http.Request>[];
   bool failSubmit = false;
   bool unassigned = false;
+  bool withDetails = false;
   int count = 1;
   late Workspace w;
   Future<void> start({Map<String, dynamic> access = const {}}) async {
@@ -57,6 +58,11 @@ class _Fixture {
             'quantity': 7,
             'warehouse_id': 'w',
             'expiration_date': '2028-01-01',
+            if (withDetails) ...{
+              'batch_number': 'LOT-ORIGINAL',
+              'net_unit_price': '1450.5',
+              'unit_cost': 600,
+            },
           },
         ],
         '/warehouse/locations' => {
@@ -176,6 +182,101 @@ Future<void> _tap(WidgetTester tester, String id) async {
 }
 
 void main() {
+  testWidgets(
+    'Received LOT, calendar and VAT amounts restore and stay tied to the original stock ID',
+    (tester) async {
+      final f = _Fixture()
+        ..unassigned = true
+        ..withDetails = true;
+      await f.start();
+      final w = f.w, item = w.items.single;
+      await f.show(tester);
+      await _tap(tester, 'count-item-${item.id}');
+      String text(String key) =>
+          tester.widget<TextField>(_key(key)).controller!.text;
+      Future<void> enter(String key, String value) async {
+        await tester.ensureVisible(_key(key));
+        await tester.enterText(_key(key), value);
+        await tester.pumpAndSettle();
+      }
+
+      expect(text('count-lot'), 'LOT-ORIGINAL');
+      expect(text('count-expiry'), '2028-01-01');
+      expect(text('count-sale-net'), '1450.5');
+      expect(text('count-sale-gross'), '1595.55');
+      await enter('count-sale-net', '2000');
+      expect(text('count-sale-gross'), '2200');
+      await enter('count-sale-gross', '3300');
+      expect(text('count-sale-net'), '3000');
+      await enter('count-lot', 'LOT-PHYSICAL');
+      await enter('amount', '6');
+      await enter('count-expiry', '2028-02-31');
+      await _tap(tester, 'confirm-operation');
+      expect(w.counts.draft(w.branch), isEmpty);
+      await enter('count-expiry', '2028-02-10');
+      final dateButton = find.byTooltip('Choose expiry date');
+      await tester.ensureVisible(dateButton);
+      await tester.tap(dateButton);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(CalendarDatePicker),
+          matching: find.text('29'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Select'));
+      await tester.pumpAndSettle();
+      expect(text('count-expiry'), '2028-02-29');
+      await _tap(tester, 'confirm-operation');
+      expect(f.posts, isEmpty);
+      w.counts = CountBatches.fromJson(
+        jsonDecode(jsonEncode(w.counts.toJson())),
+      );
+      final entry = w.counts.draft(w.branch).single;
+      expect(entry.itemId, item.id);
+      expect(entry.lot, 'LOT-ORIGINAL');
+      expect(entry.price, item.price);
+      expect(entry.netPrice, 3000);
+      expect(entry.reportExpiry, '2028-02-29');
+      expect(entry.reportLot, 'LOT-PHYSICAL');
+      await _tap(tester, 'edit-count-${entry.id}');
+      expect(text('count-sale-net'), '3000');
+      expect(text('count-lot'), 'LOT-PHYSICAL');
+      expect(text('count-expiry'), '2028-02-29');
+      await _tap(tester, 'confirm-operation');
+      await _tap(tester, 'submit-count');
+      final request = f.posts.single;
+      expect(request.url.path, endsWith('/warehouse/counts'));
+      final posted = jsonDecode(utf8.decode(request.bodyBytes)).single;
+      expect(posted['stock_id'], 's');
+      expect(posted['counted'], 6);
+      expect(posted['expiration_date'], '2028-02-29');
+      expect(posted['placements'].single['note'], contains('LOT-PHYSICAL'));
+      expect(posted['placements'].single['note'], contains('3000 MNT'));
+      expect(item.lot, 'LOT-ORIGINAL');
+      expect(item.expiry, DateTime(2028, 1, 1));
+      expect(w.remote!.netSalePrice(item.spec, item), 1450.5);
+      expect(item.qty, 7);
+      expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets('A split lot needs matching observed dates on all shelves', (
+    tester,
+  ) async {
+    final f = _Fixture()..withDetails = true;
+    await f.start();
+    final w = f.w, first = w.items.first;
+    await f.show(tester);
+    await _tap(tester, 'count-item-${first.id}');
+    await tester.enterText(_key('count-expiry'), '2028-02-29');
+    await tester.enterText(_key('amount'), '3');
+    await tester.pumpAndSettle();
+    await _tap(tester, 'confirm-operation');
+    f.stage(w.items.last);
+    expect(() => w.counts.serverRows(w), throwsStateError);
+    expect(f.posts, isEmpty);
+  });
   testWidgets(
     'Editing a split shelf sends the original and destination balances for approval',
     (tester) async {

@@ -282,7 +282,7 @@ extension _ServerActivity on _HomeState {
           'Падааны түүх дутуу байж магадгүй.',
         ),
     ];
-    final visible = rows.take(preview ? 5 : activityLimit);
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -317,20 +317,23 @@ extension _ServerActivity on _HomeState {
           TextField(
             key: const ValueKey('activity-search'),
             controller: historySearch,
-            onChanged: (_) => update(() => activityLimit = 30),
+            onChanged: (_) => update(() {}),
             decoration: InputDecoration(
               hintText: t(
                 'Invoice, product, REF, lot or shelf',
                 'Падаан, бараа, REF, цуврал, тавиур',
               ),
-              prefixIcon: const Icon(Icons.search_rounded, color: muted),
+              prefixIcon: ProductScanButton(
+                w: w,
+                key: const ValueKey('activity-scan'),
+                onCode: (code) => update(() => historySearch.text = code),
+              ),
               suffixIcon: query.isEmpty
                   ? null
                   : IconButton(
                       icon: const Icon(Icons.close),
                       onPressed: () => update(() {
                         historySearch.clear();
-                        activityLimit = 30;
                       }),
                     ),
             ),
@@ -348,7 +351,6 @@ extension _ServerActivity on _HomeState {
                     selection == kind,
                     () => update(() {
                       activityFilter = kind;
-                      activityLimit = 30;
                     }),
                   ),
                 ),
@@ -427,18 +429,24 @@ extension _ServerActivity on _HomeState {
                     lines: 2,
                   ),
                 ),
-              for (final row in visible) ...[
-                const Divider(height: 1, color: line),
-                KeyedSubtree(
-                  key: ObjectKey(row.movement ?? row.invoice!),
-                  child: _activityTile(row),
+              WarehousePages(
+                w: w,
+                id: 'activity',
+                rows: preview ? rows.take(5).toList() : rows,
+                resetKey: (selection, query),
+                builder: (page) => Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final row in page) ...[
+                      const Divider(height: 1, color: line),
+                      KeyedSubtree(
+                        key: ObjectKey(row.movement ?? row.invoice!),
+                        child: _activityTile(row),
+                      ),
+                    ],
+                  ],
                 ),
-              ],
-              if (!preview && rows.length > activityLimit)
-                TextButton(
-                  onPressed: () => update(() => activityLimit += 30),
-                  child: Text(t('Show more', 'Цааш үзэх')),
-                ),
+              ),
             ],
           ),
         ),

@@ -6,8 +6,12 @@
   const closeButton = dialog.querySelector('button');
   let scanning = false;
 
-  window.oyudentScanCode = () => {
+  window.oyudentCancelScan = () => {};
+  window.oyudentScanCode = (mn = true) => {
     if (scanning) return Promise.resolve(null);
+    const t = (en, mongolian) => mn ? mongolian : en;
+    dialog.querySelector('h2').textContent = t('Scan QR or barcode', 'QR эсвэл баркод уншуулах');
+    closeButton.textContent = t('Close', 'Хаах');
     scanning = true;
     return new Promise(resolve => {
       let active = true;
@@ -29,21 +33,24 @@
         dialog.oncancel = null;
         dialog.close();
         scanning = false;
+        window.oyudentCancelScan = () => {};
         resolve(code);
       };
       const dismiss = () => finish();
       const visibilityChanged = () => { if (document.hidden) dismiss(); };
       closeButton.onclick = dismiss;
+      window.oyudentCancelScan = dismiss;
       dialog.oncancel = event => { event.preventDefault(); dismiss(); };
       document.addEventListener('visibilitychange', visibilityChanged);
       window.addEventListener('pagehide', dismiss);
-      status.textContent = 'Камерын зөвшөөрөл хүлээж байна…';
+      status.textContent = t('Waiting for camera permission…', 'Камерын зөвшөөрөл хүлээж байна…');
       video.hidden = true;
       dialog.showModal();
 
       async function start() {
         if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
-          status.textContent = 'Камер ашиглахын тулд HTTPS хаягаар эсвэл энэ компьютерийн localhost хаягаар нээнэ үү.';
+          status.textContent = t('Open the app over HTTPS or localhost to use the camera.',
+            'Камер ашиглахын тулд HTTPS хаягаар эсвэл энэ компьютерийн localhost хаягаар нээнэ үү.');
           return;
         }
         try {
@@ -58,7 +65,8 @@
           video.hidden = false;
           await video.play();
           if (!active) return;
-          status.textContent = 'Баркод эсвэл QR кодыг бүтнээр нь голлуулна уу.';
+          status.textContent = t('Center the entire barcode or QR code in the frame.',
+            'Баркод эсвэл QR кодыг бүтнээр нь голлуулна уу.');
           function readFrame() {
             if (!active) return;
             if (video.readyState >= 2 && video.videoWidth && video.videoHeight) {
@@ -68,7 +76,8 @@
               } catch (e) {
                 if (!(e instanceof ZXing.NotFoundException || e instanceof ZXing.ChecksumException || e instanceof ZXing.FormatException)) {
                   stop();
-                  status.textContent = 'Дүрс уншиж чадсангүй. Камераа дахин нээж оролдоно уу.';
+                  status.textContent = t('Cannot read the image. Reopen the camera to try again.',
+                    'Дүрс уншиж чадсангүй. Камераа дахин нээж оролдоно уу.');
                   return;
                 }
               }
@@ -81,11 +90,15 @@
           if (!active) return;
           stop();
           const messages = {
-            NotAllowedError: 'Камерын зөвшөөрөл хаалттай байна. Хөтчийн тохиргоонд камер ашиглахыг зөвшөөрнө үү.',
-            NotFoundError: 'Камер олдсонгүй. Камер холбоод дахин оролдоно уу.',
-            NotReadableError: 'Камер өөр програмд ашиглагдаж байж магадгүй. Камераа шалгана уу.'
+            NotAllowedError: t('Allow camera access in your browser settings and try again.',
+              'Камерын зөвшөөрөл хаалттай байна. Хөтчийн тохиргоонд камер ашиглахыг зөвшөөрнө үү.'),
+            NotFoundError: t('No camera found. Connect a camera and try again.',
+              'Камер олдсонгүй. Камер холбоод дахин оролдоно уу.'),
+            NotReadableError: t('The camera may be in use by another app.',
+              'Камер өөр програмд ашиглагдаж байж магадгүй. Камераа шалгана уу.')
           };
-          status.textContent = messages[e.name] || 'Камерыг нээж чадсангүй. Камераа шалгаад дахин оролдоно уу.';
+          status.textContent = messages[e.name] || t('Cannot open the camera. Check your camera and try again.',
+            'Камерыг нээж чадсангүй. Камераа шалгаад дахин оролдоно уу.');
         }
       }
       start();

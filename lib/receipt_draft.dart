@@ -522,6 +522,7 @@ class ReceiptDraft {
     InvoiceBook invoices,
     Branch branch, {
     Iterable<String> reserved = const [],
+    DateTime? invoiceDate,
   }) {
     final party = supplierFor(stock);
     if (number.trim().isEmpty || party.isEmpty || rows.isEmpty) {
@@ -610,6 +611,14 @@ class ReceiptDraft {
       supplier: party,
       movementIds: ids,
       unitPrices: prices,
+      // Preserve the posting time of the stock movements when backdating.
+      time: invoiceDate == null
+          ? null
+          : draft.movements.first.time.copyWith(
+              year: invoiceDate.year,
+              month: invoiceDate.month,
+              day: invoiceDate.day,
+            ),
     );
     return (draft, invoice);
   }
