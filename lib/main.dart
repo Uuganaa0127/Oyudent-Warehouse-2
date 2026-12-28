@@ -84,7 +84,7 @@ part 'brand_learning.dart';
 part 'local_drafts.dart';
 part 'references.dart';
 
-const demoVersion = '0.4.14';
+const demoVersion = '0.4.21';
 const vatPercent = 10;
 int withVat(int net) => (net * (100 + vatPercent) + 50) ~/ 100;
 int withoutVat(int gross) =>

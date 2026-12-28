@@ -20,6 +20,7 @@ class _InvoicesState extends State<_InvoicesPage> {
   bool get transfer => widget.transfer;
   String t(String en, String mn) => w.t(en, mn);
   String query = '', brand = '';
+  bool negative = false;
   final search = TextEditingController();
 
   @override
@@ -81,10 +82,16 @@ class _InvoicesState extends State<_InvoicesPage> {
           children: [
             if (!narrow) ...[
               tileIcon(
-                i.transfer
+                i.isNegativeStock
+                    ? Icons.inventory_2_outlined
+                    : i.transfer
                     ? Icons.swap_horiz_rounded
                     : Icons.receipt_long_outlined,
-                i.transfer ? indigo : teal,
+                i.isNegativeStock
+                    ? amber
+                    : i.transfer
+                    ? indigo
+                    : teal,
               ),
               gap(14),
             ],
@@ -119,7 +126,10 @@ class _InvoicesState extends State<_InvoicesPage> {
                   label(desc, size: 12, color: muted, lines: 2),
                   if (narrow) ...[
                     gap(7),
-                    label(_invoiceCost(i), weight: FontWeight.w700),
+                    label(
+                      i.isNegativeStock ? _invoiceUnits(w, i) : _invoiceCost(i),
+                      weight: FontWeight.w700,
+                    ),
                   ],
                 ],
               ),
@@ -129,13 +139,12 @@ class _InvoicesState extends State<_InvoicesPage> {
               Column(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  label(_invoiceCost(i), weight: FontWeight.w700),
-                  gap(6),
+                  if (!i.isNegativeStock) ...[
+                    label(_invoiceCost(i), weight: FontWeight.w700),
+                    gap(6),
+                  ],
                   label(
-                    t(
-                      '${_invoiceQuantity(i)} units',
-                      '${_invoiceQuantity(i)} ш',
-                    ),
+                    _invoiceUnits(w, i),
                     size: 12,
                     color: muted,
                   ),
@@ -148,7 +157,7 @@ class _InvoicesState extends State<_InvoicesPage> {
                 constraints: const BoxConstraints(maxWidth: 135),
                 child: badge(
                   i.partial ? t('Partial', 'Дутуу') : status(i),
-                  i.partial
+                  i.partial || i.isNegativeStock
                       ? amber
                       : i.transfer
                       ? indigo
@@ -165,9 +174,15 @@ class _InvoicesState extends State<_InvoicesPage> {
 
   @override
   Widget build(BuildContext context) {
-    final source = transfer
+    final documents = transfer
         ? book.transfers(w.branch)
         : book.incoming(w.branch);
+    final internalCount = transfer
+        ? 0
+        : documents.where((i) => i.isNegativeStock).length;
+    final source = transfer
+        ? documents
+        : documents.where((i) => i.isNegativeStock == negative);
     final incomplete = book.listPartial || source.any((doc) => doc.partial);
     final rows = source
         .where(
@@ -206,7 +221,7 @@ class _InvoicesState extends State<_InvoicesPage> {
                   size: 27,
                   weight: FontWeight.w800,
                 ),
-                if (!transfer || w.connected || !book.hasRemote)
+                if (!negative && (!transfer || w.connected || !book.hasRemote))
                   Wrap(
                     spacing: 10,
                     runSpacing: 10,
@@ -236,6 +251,32 @@ class _InvoicesState extends State<_InvoicesPage> {
               ],
             ),
             gap(13),
+            if (!transfer) ...[
+              Wrap(
+                spacing: 10,
+                runSpacing: 6,
+                children: [
+                  for (final internal in [false, true])
+                    ChoiceChip(
+                      key: ValueKey(
+                        internal ? 'receipts-negative' : 'receipts-normal',
+                      ),
+                      label: Text(
+                        internal
+                            ? '${t("Negative stock", "Сөрөг үлдэгдэл")} · $internalCount'
+                            : '${t("Regular receipts", "Энгийн падаан")} · ${documents.length - internalCount}',
+                      ),
+                      selected: negative == internal,
+                      onSelected: (selected) {
+                        if (!selected) return;
+                        negative = internal;
+                        clear();
+                      },
+                    ),
+                ],
+              ),
+              gap(10),
+            ],
             Wrap(
               alignment: WrapAlignment.spaceBetween,
               spacing: 10,
@@ -244,6 +285,11 @@ class _InvoicesState extends State<_InvoicesPage> {
                 label(
                   transfer
                       ? 'Oyudent  /  Centech'
+                      : negative
+                      ? t(
+                          'POS opens these lots at zero. Shipping can take their balance below zero.',
+                          'POS эдгээр бүртгэлийг тэг үлдэгдэлтэй үүсгэдэг. Зарлага гаргахад үлдэгдэл сөрөг болж болно.',
+                        )
                       : '${w.branchName}   /   ${t("Open an invoice to see its products", "Падаанаа нээж барааг харна уу")}',
                   color: muted,
                   lines: 2,
@@ -282,7 +328,7 @@ class _InvoicesState extends State<_InvoicesPage> {
               ),
               gap(10),
             ],
-            if (!transfer) ...[_ReaderControls(w), gap(14)],
+            if (!transfer && !negative) ...[_ReaderControls(w), gap(14)],
             _searchWithBrand(
               TextField(
                 key: const ValueKey('invoice-search'),
@@ -336,7 +382,7 @@ class _InvoicesState extends State<_InvoicesPage> {
               w: w,
               id: transfer ? 'transfers' : 'receipts',
               rows: rows,
-              resetKey: (query, brand),
+              resetKey: (query, brand, negative),
               builder: (page) => Panel(
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -382,6 +428,9 @@ class _InvoiceDisplay {
   String t(String en, String mn) => w.t(en, mn);
   String branch(Branch b) => b == Branch.oyudent ? 'Oyudent' : 'Centech';
   String party(WarehouseInvoice i) {
+    if (i.isNegativeStock) {
+      return t('Internal POS record', 'POS-ийн дотоод бүртгэл');
+    }
     final brands = i.lines
         .map((line) => line.brand.trim())
         .where((b) => b.isNotEmpty)
@@ -401,13 +450,15 @@ class _InvoiceDisplay {
         : i.supplier;
   }
 
-  String status(WarehouseInvoice i) => switch (i.status) {
-    'RETURNED' => t('Returned', 'Буцаагдсан'),
-    'DELIVERED' => t('Delivered', 'Хүргэгдсэн'),
-    'Received' => t('Received', 'Хүлээн авсан'),
-    'Transferred' => t('Transferred', 'Шилжүүлсэн'),
-    _ => i.status,
-  };
+  String status(WarehouseInvoice i) => i.isNegativeStock
+      ? t('Negative stock', 'Сөрөг үлдэгдэл')
+      : switch (i.status) {
+          'RETURNED' => t('Returned', 'Буцаагдсан'),
+          'DELIVERED' => t('Delivered', 'Хүргэгдсэн'),
+          'Received' => t('Received', 'Хүлээн авсан'),
+          'Transferred' => t('Transferred', 'Шилжүүлсэн'),
+          _ => i.status,
+        };
   void show(WarehouseInvoice i) {
     showDialog<void>(
       context: context,
@@ -418,8 +469,19 @@ class _InvoiceDisplay {
 }
 
 String _invoiceQuantity(WarehouseInvoice doc) {
+  if (doc.isNegativeStock) {
+    final balance = doc.stockBalance;
+    return balance == null ? '—' : _invoiceMagnitude(balance);
+  }
   if (doc.lines.isEmpty) return '—';
   return _invoiceMagnitude(doc.quantity);
+}
+
+String _invoiceUnits(Workspace w, WarehouseInvoice doc) {
+  final value = _invoiceQuantity(doc);
+  return doc.isNegativeStock
+      ? w.t('Balance $value', 'Үлдэгдэл $value')
+      : w.t('$value units', '$value ш');
 }
 
 String _invoiceMagnitude(num n) => n == n.truncate()

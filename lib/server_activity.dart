@@ -2,13 +2,26 @@ part of 'main.dart';
 
 // Keep the server's document and shelf snapshots separate from StockBook.
 // They can refer to the same goods and cannot be replayed as stock changes.
-enum _ActivityKind { all, receipt, transfer, move, count, out, other }
+enum _ActivityKind {
+  all,
+  receipt,
+  negativeStock,
+  transfer,
+  move,
+  count,
+  out,
+  other,
+}
 
 class _ActivityRow {
   _ActivityRow.document(WarehouseInvoice doc)
     : invoice = doc,
       movement = null,
-      kind = doc.showIncoming ? _ActivityKind.receipt : _ActivityKind.transfer,
+      kind = doc.isNegativeStock
+          ? _ActivityKind.negativeStock
+          : doc.showIncoming
+          ? _ActivityKind.receipt
+          : _ActivityKind.transfer,
       time = doc.missingDate ? null : doc.time;
   _ActivityRow.shelf(ShelfMovement m)
     : invoice = null,
@@ -37,6 +50,7 @@ extension _ServerActivity on _HomeState {
   String _activityTitle(_ActivityKind kind) => switch (kind) {
     _ActivityKind.all => t('All activity', 'Бүгд'),
     _ActivityKind.receipt => t('Receipt', 'Орлогын падаан'),
+    _ActivityKind.negativeStock => t('Negative stock', 'Сөрөг үлдэгдэл'),
     _ActivityKind.transfer => t('Transfer order', 'Шилжүүлгийн захиалга'),
     _ActivityKind.move => t('Shelf move', 'Тавиур солилт'),
     _ActivityKind.count => t('Counted', 'Тооллого'),
@@ -110,6 +124,7 @@ extension _ServerActivity on _HomeState {
     final display = _InvoiceDisplay(context, w);
     final (icon, color) = switch (row.kind) {
       _ActivityKind.receipt => (Icons.receipt_long_outlined, teal),
+      _ActivityKind.negativeStock => (Icons.inventory_2_outlined, amber),
       _ActivityKind.transfer => (Icons.swap_horiz_rounded, indigo),
       _ActivityKind.count => (Icons.fact_check_outlined, indigo),
       _ActivityKind.out => (Icons.outbox_outlined, amber),
@@ -237,12 +252,15 @@ extension _ServerActivity on _HomeState {
     // preview is reserved for shelf changes, issues and counts.
     final receipts =
         !preview &&
-        (selection == _ActivityKind.all || selection == _ActivityKind.receipt);
+        (selection == _ActivityKind.all ||
+            selection == _ActivityKind.receipt ||
+            selection == _ActivityKind.negativeStock);
     final transfers =
         !preview &&
         (selection == _ActivityKind.all || selection == _ActivityKind.transfer);
     final shelves =
         selection != _ActivityKind.transfer &&
+        selection != _ActivityKind.negativeStock &&
         selection != _ActivityKind.receipt;
     for (final doc in [
       if (receipts) ...w.invoices.incoming(w.branch),

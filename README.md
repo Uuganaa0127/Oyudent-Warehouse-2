@@ -1,6 +1,10 @@
-# Oyudent Warehouse 0.4.14
+# Oyudent Warehouse 0.4.21
 
 One Flutter application serves Oyudent and Centech. Login, inventory, product registration, Add with AI, receipts, transfers, stock counts, reference data and warehouse maps share the same screens.
+
+## Changes in 0.4.21
+
+- Open **Receipts** and select **Negative stock** to review internal POS lots whose invoice numbers start with `NEG-STOCK-`. These read-only records show their current balance, including zero. Regular receipts and the dashboard exclude these lots. You can also filter for them in Activity.
 
 ## Changes in 0.4.14
 

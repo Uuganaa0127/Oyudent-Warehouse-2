@@ -32,7 +32,10 @@ extension _Overview on _HomeState {
       items.where((i) => i.qty > 0 && i.expiring(now)),
       (a, b) => a.expiry!.compareTo(b.expiry!),
     );
-    final receipts = w.invoices.incoming(w.branch);
+    final receipts = w.invoices
+        .incoming(w.branch)
+        .where((doc) => !doc.isNegativeStock)
+        .toList();
     final transfers = w.invoices.transfers(w.branch);
     final (_, docs) = _previewThree(
       {

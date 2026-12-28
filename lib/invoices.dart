@@ -26,6 +26,9 @@ class InvoiceLine {
   // Branch-scoped receipt IDs only, never inferred from catalog labels.
   final String stockId, productId, variantId, warehouseId;
   final num? originalQuantity, unitCost, netUnitPrice, grossUnitPrice;
+
+  /// Signed server balance of a POS opening lot, separate from units received.
+  final num? stockBalance;
   final bool? includeInStockReport;
   final DateTime? expiry;
   final int quantity, price;
@@ -49,6 +52,7 @@ class InvoiceLine {
     this.variantId = '',
     this.warehouseId = '',
     this.originalQuantity,
+    this.stockBalance,
     this.unitCost,
     this.netUnitPrice,
     this.grossUnitPrice,
@@ -150,6 +154,21 @@ class WarehouseInvoice {
     (sum, line) => sum + (line.originalQuantity ?? line.quantity),
   );
   bool get transfer => from != null;
+  static bool isNegativeStockNumber(String value) =>
+      value.trim().toUpperCase().startsWith('NEG-STOCK-');
+  late final bool isNegativeStock =
+      showIncoming && !transfer && isNegativeStockNumber(number);
+  num? get stockBalance {
+    if (!isNegativeStock || lines.isEmpty) return null;
+    num sum = 0;
+    for (final line in lines) {
+      final current = line.stockBalance;
+      if (current == null) return null;
+      sum += current;
+    }
+    return sum;
+  }
+
   bool get returnedTransfer =>
       remote &&
       transfer &&
@@ -197,6 +216,7 @@ class WarehouseInvoice {
 
   bool get canEditReceipt =>
       remote &&
+      !isNegativeStock &&
       detailsLoaded &&
       showIncoming &&
       !_sourceLinked &&

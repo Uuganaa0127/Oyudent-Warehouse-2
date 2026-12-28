@@ -806,11 +806,15 @@ WarehouseInvoice _invoice(
         if (outgoing) _map(doc['order']),
       ], 'number no');
   final number = heading.isNotEmpty ? heading : previous?.number ?? '';
+  final internal =
+      !outgoing &&
+      from == null &&
+      WarehouseInvoice.isNegativeStockNumber(number);
   final day = _read(
     headers,
     'invoice_date in_invoice_date invoiceDate inInvoiceDate',
   );
-  final date = day.isNotEmpty
+  final date = day.isNotEmpty && !(internal && day.startsWith('0001-'))
       ? _day(day)
       : previous != null && !previous.missingDate
       ? previous.time
@@ -833,6 +837,7 @@ WarehouseInvoice _invoice(
       r,
       outgoing,
       localCurrency,
+      internal: internal,
       detail: previous != null,
       products: products,
       variants: variants,
@@ -840,7 +845,7 @@ WarehouseInvoice _invoice(
     if (line == null) {
       if (previous != null) throw const FormatException('Invalid receipt row.');
       skipped = true;
-    } else if (outgoing || line.originalQuantity != 0) {
+    } else if (internal || outgoing || line.originalQuantity != 0) {
       lines.add(line);
     }
   }
@@ -926,6 +931,7 @@ InvoiceLine? _parseLine(
   bool outgoing,
   bool headerMnt, {
   required bool detail,
+  required bool internal,
   required Map<String, Product> products,
   required Map<(String, String), Variant> variants,
 }) {
@@ -989,16 +995,21 @@ InvoiceLine? _parseLine(
   final original = outgoing
       ? null
       : _amount(_read(records, 'first_quantity firstQuantity'));
+  // A POS placeholder starts at zero. "quantity" is a signed balance,
+  // never a supplier delivery even if the opening quantity is missing.
+  final current = internal ? num.tryParse(_read(records, 'quantity')) : null;
   final q =
       original ??
-      _amount(
-        _read(
-          records,
-          outgoing
-              ? 'quantity qty order_quantity orderQuantity'
-              : 'received_quantity receivedQuantity quantity qty',
-        ),
-      );
+      (internal
+          ? 0
+          : _amount(
+              _read(
+                records,
+                outgoing
+                    ? 'quantity qty order_quantity orderQuantity'
+                    : 'received_quantity receivedQuantity quantity qty',
+              ),
+            ));
   if (q == null && !detail) return null;
   final quantity = q?.truncate() ?? 0;
   final gross = outgoing && inMnt
@@ -1085,6 +1096,7 @@ InvoiceLine? _parseLine(
     variantId: variantId,
     warehouseId: warehouseId,
     originalQuantity: outgoing ? q : original,
+    stockBalance: current?.isFinite == true ? current : null,
     unitCost: cost,
     netUnitPrice: netPrice,
     grossUnitPrice: grossPrice,
@@ -1129,18 +1141,19 @@ InvoiceLine? _parseLine(
     price: price ?? 0,
     priceUnavailable: price == null,
     total: gross ?? (cost == null || q == null ? null : (cost * q).round()),
-    partial:
-        price == null ||
-        q == null ||
-        (!outgoing &&
-            (original == null ||
-                malformedPrice(
-                  'net_unit_price netUnitPrice gross_unit_price grossUnitPrice',
-                ) ||
-                (expiry.isNotEmpty &&
-                    date == null &&
-                    !expiry.startsWith('0001-') &&
-                    !expiry.startsWith('0000-')) ||
-                (flag != null && include == null))),
+    partial: internal
+        ? current?.isFinite != true
+        : price == null ||
+              q == null ||
+              (!outgoing &&
+                  (original == null ||
+                      malformedPrice(
+                        'net_unit_price netUnitPrice gross_unit_price grossUnitPrice',
+                      ) ||
+                      (expiry.isNotEmpty &&
+                          date == null &&
+                          !expiry.startsWith('0001-') &&
+                          !expiry.startsWith('0000-')) ||
+                      (flag != null && include == null))),
   );
 }

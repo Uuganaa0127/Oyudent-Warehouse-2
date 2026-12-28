@@ -48,6 +48,7 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
       site != null &&
       w.api != null;
   bool get canEdit =>
+      !doc.isNegativeStock &&
       !loading &&
       !failed &&
       !blocked &&
@@ -590,16 +591,23 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
               spacing: 12,
               runSpacing: 4,
               children: [
-                Text(
-                  '${_invoiceMagnitude(qty)} ${catalogTitle("unit", row.unit, w.mn)}  ×  ${row.priceUnavailable ? "—" : _invoiceMagnitude(price)} MNT',
-                  style: txt(13, FontWeight.w500, ink),
-                ),
-                Text(
-                  row.priceUnavailable
-                      ? '— MNT'
-                      : '${_invoiceMagnitude(row.unitCost == null ? row.total : price * qty)} MNT',
-                  style: txt(14, FontWeight.w800, ink),
-                ),
+                if (doc.isNegativeStock)
+                  Text(
+                    '${t("Balance", "Үлдэгдэл")}  ${row.stockBalance == null ? "-" : _invoiceMagnitude(row.stockBalance!)} ${catalogTitle("unit", row.unit, w.mn)}',
+                    style: txt(13, FontWeight.w700, amber),
+                  )
+                else ...[
+                  Text(
+                    '${_invoiceMagnitude(qty)} ${catalogTitle("unit", row.unit, w.mn)}  ×  ${row.priceUnavailable ? "—" : _invoiceMagnitude(price)} MNT',
+                    style: txt(13, FontWeight.w500, ink),
+                  ),
+                  Text(
+                    row.priceUnavailable
+                        ? '— MNT'
+                        : '${_invoiceMagnitude(row.unitCost == null ? row.total : price * qty)} MNT',
+                    style: txt(14, FontWeight.w800, ink),
+                  ),
+                ],
               ],
             ),
             if (item != null)
@@ -717,6 +725,14 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
                     'POS allows edits only for returned orders in the sending branch.',
                     'Зөвхөн илгээсэн салбарын буцаагдсан POS захиалгыг засах боломжтой.',
                   ),
+            style: txt(13, FontWeight.w500, muted),
+          )
+        else if (doc.isNegativeStock)
+          Text(
+            t(
+              'POS created this read-only lot with zero units before a supplier receipt was available.',
+              'Орлогын падаан бүртгэгдээгүй үед POS тэг үлдэгдэлтэй цуврал үүсгэсэн. Зөвхөн харах боломжтой.',
+            ),
             style: txt(13, FontWeight.w500, muted),
           )
         else if (doc.partial ||
@@ -921,17 +937,20 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
                           runSpacing: 5,
                           children: [
                             label(
-                              t(
-                                '${_invoiceQuantity(doc)} units',
-                                '${_invoiceQuantity(doc)} ширхэг',
-                              ),
+                              doc.isNegativeStock
+                                  ? _invoiceUnits(w, doc)
+                                  : t(
+                                      '${_invoiceQuantity(doc)} units',
+                                      '${_invoiceQuantity(doc)} ширхэг',
+                                    ),
                               color: muted,
                             ),
-                            label(
-                              _invoiceCost(doc),
-                              size: 17,
-                              weight: FontWeight.w800,
-                            ),
+                            if (!doc.isNegativeStock)
+                              label(
+                                _invoiceCost(doc),
+                                size: 17,
+                                weight: FontWeight.w800,
+                              ),
                           ],
                         ),
                 ),
