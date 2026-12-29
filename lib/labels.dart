@@ -10,20 +10,37 @@ void showBarcodeLabel(
   final product = w.mn && spec.product.mongolianName.isNotEmpty
       ? spec.product.mongolianName
       : spec.product.name;
-  final lot = item?.lot ?? '';
+  // A lot can span several shelves. Never borrow another lot's code for a
+  // specific item, or print an arbitrary expiration date for a split lot.
+  final lots = <String, Set<DateTime?>>{};
+  for (final row in item == null ? w.items : [item]) {
+    if (row.spec == spec && row.lot.trim().isNotEmpty) {
+      (lots[row.lot] ??= {}).add(row.expiry);
+    }
+  }
   final barcode = spec.barcode.isEmpty ? spec.ref : spec.barcode;
-  final details = [
-    if (lot.isNotEmpty) 'LOT $lot',
-    if (item?.expiry != null) '${t("Expiry", "Хугацаа")} ${date(item?.expiry)}',
-  ].join('  ·  ');
-  bool useLot = false, busy = false;
-  bool useQr = !Barcode128.supports(barcode);
+  final hasVariantCode = spec.barcode.isNotEmpty && !lots.containsKey(barcode);
+  String selected = lots.isEmpty ? barcode : lots.keys.singleOrNull ?? '';
+  bool busy = false;
+  bool useQr = selected.isNotEmpty && !Barcode128.supports(selected);
   String feedback = '';
   showDialog<void>(
     context: context,
     builder: (context) => StatefulBuilder(
       builder: (c, refresh) {
-        final code = useLot ? lot : barcode;
+        final code = selected;
+        final useLot = lots.containsKey(code);
+        final lot = item?.lot ?? (useLot ? code : '');
+        final expiry = item?.expiry ?? lots[lot]?.singleOrNull;
+        final details = [
+          if (lot.isNotEmpty) 'LOT $lot',
+          if (expiry != null) '${t("Expiry", "Хугацаа")} ${date(expiry)}',
+        ].join('  ·  ');
+        void select(String value) => refresh(() {
+          selected = value;
+          if (!Barcode128.supports(value)) useQr = true;
+          feedback = '';
+        });
         final LabelSymbol? symbol = useQr
             ? (QrLabel.supports(code) ? QrLabel(code) : null)
             : (Barcode128.supports(code) ? Barcode128(code) : null);
@@ -72,7 +89,7 @@ void showBarcodeLabel(
         }
 
         return _Sheet(
-          title: t('Barcode / QR label', 'Баркод / QR шошго'),
+          title: t('Lot number / QR label', 'Цувралын дугаар / QR шошго'),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -96,12 +113,36 @@ void showBarcodeLabel(
                 ],
               ),
               gap(10),
-              if (lot.isNotEmpty) ...[
+              if (lots.length > 1) ...[
+                IgnorePointer(
+                  ignoring: busy,
+                  child: _CatalogPicker(
+                    key: const ValueKey('label-lot'),
+                    id: 'label-lot',
+                    title: w.barcodeLotLabel,
+                    hint: t('Choose lot', 'Цуврал сонгох'),
+                    options: [
+                      for (final number in lots.keys) CatalogOption(number),
+                      if (hasVariantCode)
+                        CatalogOption(
+                          barcode,
+                          en: 'Variant · $barcode',
+                          mn: 'Хувилбар · $barcode',
+                        ),
+                    ],
+                    value: code,
+                    mn: w.mn,
+                    allowCustom: false,
+                    onChoose: select,
+                  ),
+                ),
+                gap(14),
+              ] else if (lots.isNotEmpty && hasVariantCode) ...[
                 Wrap(
                   spacing: 8,
                   runSpacing: 5,
                   children: [
-                    for (final flag in [false, true])
+                    for (final flag in [true, false])
                       ChoiceChip(
                         key: ValueKey(flag ? 'encode-lot' : 'encode-variant'),
                         selected: useLot == flag,
@@ -111,10 +152,7 @@ void showBarcodeLabel(
                         ),
                         onSelected: busy
                             ? null
-                            : (_) => refresh(() {
-                                useLot = flag;
-                                feedback = '';
-                              }),
+                            : (_) => select(flag ? lots.keys.single : barcode),
                       ),
                   ],
                 ),
@@ -200,7 +238,16 @@ void showBarcodeLabel(
                         textAlign: TextAlign.center,
                         style: txt(15, FontWeight.w700),
                       ),
-                    ] else
+                    ] else if (code.isEmpty && lots.isNotEmpty)
+                      Text(
+                        t(
+                          'Choose a lot to preview its label.',
+                          'Шошгыг харахын тулд цувралаа сонгоно уу.',
+                        ),
+                        textAlign: TextAlign.center,
+                        style: txt(13, FontWeight.w500, indigo),
+                      )
+                    else
                       Text(
                         useQr
                             ? t(
@@ -226,8 +273,8 @@ void showBarcodeLabel(
                         )
                       : symbol != null && symbol.modules > 620
                       ? t(
-                          'Use wide paper at actual size for this long barcode.',
-                          'Урт баркодыг өргөн цаасан дээр бодит хэмжээгээр хэвлэнэ үү.',
+                          'Use wide paper at actual size for this long lot number.',
+                          'Урт цувралын дугаарыг өргөн цаасан дээр бодит хэмжээгээр хэвлэнэ үү.',
                         )
                       : t(
                           'Code 128 · Print at actual size with browser headers and footers off.',

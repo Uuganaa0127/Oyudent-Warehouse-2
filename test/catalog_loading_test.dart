@@ -34,6 +34,72 @@ Future<ConnectedStock> _load(_Reply reply) async {
 }
 
 void main() {
+  test(
+    'Go product references use UUID codes as IDs, never printed SKUs',
+    () async {
+      const id = '2985d545-aded-4f30-bb91-a6872dd72d30';
+      final stock = await _load(
+        (path, q) => switch (path) {
+          '/product/list' => http.Response('', 422),
+          '/product/ref' => [
+            {'code': id, 'name': 'Crown', 'mn_name': 'Бүрээс'},
+            {'code': 'SKU-123', 'name': 'Unidentified'},
+          ],
+          _ => [],
+        },
+      );
+      final product = stock.book.products.single;
+      expect(stock.productId(product), id);
+      expect(product.code, isEmpty);
+      expect(product.name, 'Crown');
+      expect(product.mongolianName, 'Бүрээс');
+    },
+  );
+
+  test(
+    'Missing receipt costs load while the product list is pending',
+    () async {
+      final gate = Completer<void>(), started = Completer<void>();
+      final loading = _load((path, q) async {
+        switch (path) {
+          case '/product/list':
+            await gate.future;
+            return [
+              {'id': 'p', 'name': 'Crown'},
+            ];
+          case '/order/get-available-stocks':
+            return [
+              {
+                'stock_id': 's',
+                'product_id': 'p',
+                'variant_id': 'v',
+                'in_invoice_id': 'rx',
+                'quantity': 2,
+              },
+            ];
+          case '/in-invoice/stock-detail/list':
+            started.complete();
+            return [
+              {
+                'branch_id': '0012',
+                'id': 's',
+                'in_invoice_id': 'rx',
+                'unit_cost': 321,
+              },
+            ];
+          default:
+            return [];
+        }
+      });
+      try {
+        await started.future.timeout(const Duration(seconds: 5));
+      } finally {
+        gate.complete();
+      }
+      expect((await loading).book.items.single.price, 321);
+    },
+  );
+
   test('A scoped variant can supply its missing parent without inventing a stock balance', () async {
     final source = await _load((path, q) {
       if (path != '/product/variant/list') return [];

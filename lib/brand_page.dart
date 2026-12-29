@@ -1019,7 +1019,7 @@ class _BrandAssistantState extends State<_BrandAssistant> {
       ExpansionTile(
         key: const ValueKey('agent-panel'),
         tilePadding: EdgeInsets.zero,
-        leading: const Icon(Icons.playlist_add_outlined, color: indigo),
+        leading: Icon(Icons.playlist_add_outlined, color: indigo),
         title: Text(
           t('Import several products', 'Олон бараа оруулах'),
           style: txt(14, FontWeight.w600),
@@ -1184,7 +1184,7 @@ class _BrandAssistantState extends State<_BrandAssistant> {
                         ],
                       ),
                     ),
-                    const Icon(Icons.chevron_right_rounded, color: muted),
+                    Icon(Icons.chevron_right_rounded, color: muted),
                   ],
                 ),
               ),
@@ -1272,7 +1272,7 @@ class _BrandAssistantState extends State<_BrandAssistant> {
                     children: [
                       _Photo(picture, size: 102),
                       if (selected.contains(i))
-                        const Positioned(
+                        Positioned(
                           right: 2,
                           top: 2,
                           child: Icon(
@@ -1387,7 +1387,7 @@ class _BrandAssistantState extends State<_BrandAssistant> {
       key: const ValueKey('warehouse-ai'),
       insetPadding: EdgeInsets.all(small ? 6 : 22),
       clipBehavior: Clip.antiAlias,
-      backgroundColor: white,
+      backgroundColor: cardSurface,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 1140, maxHeight: 900),
         child: Column(
@@ -1465,7 +1465,7 @@ class _BrandAssistantState extends State<_BrandAssistant> {
                 ],
               ),
             ),
-            const Divider(height: 1, color: line),
+            Divider(height: 1, color: line),
             Expanded(
               child: LayoutBuilder(
                 builder: (context, box) {

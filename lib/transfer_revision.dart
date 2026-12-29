@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'invoices.dart';
 import 'receipt_revision.dart';
 import 'stock.dart';
+import 'transfer_lot.dart';
 
 typedef _Row = Map<String, dynamic>;
 
@@ -81,11 +82,22 @@ Map<String, dynamic> returnedTransferPayload({
     tax += newTax - oldTax;
     total += newGross - gross;
     final link = row['in_invoice_id'];
+    final lot = TransferLot.parse(row['note']);
+    if (TransferLot.marked(row['note']) &&
+        (lot == null ||
+            (link != null && link != '' && link != lot.receiptId))) {
+      throw invalid;
+    }
     items.add({
       'productId': row['product_id'],
       'variantId': row['variant_id'],
       'warehouseId': row['warehouse_id'],
-      'inInvoiceId': link == '00000000-0000-0000-0000-000000000000' ? '' : link,
+      if (lot != null)
+        ...lot.fields
+      else
+        'inInvoiceId': link == '00000000-0000-0000-0000-000000000000'
+            ? ''
+            : link,
       'quantity': edit.quantity,
       'grossUnitPrice': edit.cost,
       'netUnitPrice': edit.cost - newTax / edit.quantity,

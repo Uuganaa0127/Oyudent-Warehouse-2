@@ -77,6 +77,8 @@ void main() {
 
       Future<void> select(String action, int n) async {
         await tap(find.byKey(ValueKey('item-${item.id}')));
+        expect(find.textContaining('Cost excl. VAT'), findsNothing);
+        expect(find.textContaining('Cost incl. VAT'), findsNothing);
         await tap(find.text(action));
         await tester.enterText(
           action == 'Transfer'
@@ -91,6 +93,7 @@ void main() {
       expect(find.text('Issue stock'), findsNothing);
       await tap(find.text('Inventory'));
       await tap(find.byKey(ValueKey('product-${item.product.id}')));
+      expect(find.text('Unit cost'), findsNothing);
       await select('Receive stock', 4);
       await tap(submit);
       expect(item.qty, before + 4);
@@ -152,19 +155,23 @@ void main() {
       await tap(find.byKey(ValueKey('count-${v.id}')));
       await tap(find.byKey(const ValueKey('count-shelf')));
       await tap(find.byKey(const ValueKey('option-count-shelf-A-01')));
+      expect(find.byKey(const ValueKey('count-cost')), findsNothing);
       for (final f in {
         'count-lot': 'LOT880',
-        'count-cost': '4000',
+        'count-sale-net': '4000',
         'amount': '32',
       }.entries) {
         await tester.enterText(find.byKey(ValueKey(f.key)), f.value);
       }
       await tap(find.byKey(const ValueKey('confirm-operation')));
       expect(w.items.where((i) => i.lot == 'LOT880'), isEmpty);
+      await tap(find.byKey(const ValueKey('finish-count')));
       await tap(find.byKey(const ValueKey('submit-count')));
       expect(w.items.where((i) => i.lot == 'LOT880'), isEmpty);
       await tap(find.byKey(const ValueKey('approve-count')));
       expect(w.items.last.qty, 32);
+      expect(w.items.last.price, 0);
+      expect(w.items.last.lotSaleNet, 4000);
       await tap(find.text('Inventory'));
       await tester.enterText(find.byType(TextField).first, 'lot880');
       await tester.pumpAndSettle();
@@ -174,6 +181,7 @@ void main() {
       await tester.pumpAndSettle();
       await tap(find.byKey(const ValueKey('confirm-operation')));
       expect(w.items.last.qty, 32);
+      await tap(find.byKey(const ValueKey('finish-count')));
       await tap(find.byKey(const ValueKey('submit-count')));
       await tap(find.byKey(const ValueKey('approve-count')));
       expect(w.items.last.qty, 0);

@@ -197,7 +197,7 @@ String barcodeDocument({
       ? (mn ? 'Цуврал' : 'LOT')
       : qr
       ? 'QR'
-      : (mn ? 'Баркод' : 'Barcode');
+      : (mn ? 'Цувралын дугаар' : 'Lot number');
   final size = math.max(20, (symbol.modules * .5).ceil());
   final dimensions = qr
       ? 'width:${size}mm;max-width:100%;height:auto'

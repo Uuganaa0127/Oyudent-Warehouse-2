@@ -1,55 +1,46 @@
 part of 'main.dart';
 
-// Only the first three dashboard rows are visible. Count every match while
-// retaining the three highest-priority entries in a single pass.
-(int, List<T>) _previewThree<T>(Iterable<T> rows, Comparator<T> compare) {
-  final best = <T>[];
-  var total = 0;
-  for (final row in rows) {
-    total++;
-    if (best.length == 3 && compare(row, best.last) >= 0) continue;
-    final index = best.indexWhere((e) => compare(row, e) < 0);
-    best.insert(index == -1 ? best.length : index, row);
-    if (best.length > 3) best.removeLast();
-  }
-  return (total, best);
-}
-
 extension _Overview on _HomeState {
   Widget overview(double width) {
-    final items = w.book.items.where((i) => i.branch == w.branch);
-    final balances = w.remote?.stockAvailable != false;
+    final limit = alertLimit;
+    final skipped = w.remote?.skippedBalances ?? 0;
+    final stock = w.remote?.stockAvailable == false
+        ? null
+        : _DashboardStock(w.book, w.branch, DateTime.now(), limit);
     final unavailable = t(
       'Stock unavailable. Refresh to retry.',
       'Үлдэгдэл ачаалагдсангүй. Дахин шинэчилнэ үү.',
     );
-    final now = DateTime.now();
-    final (lowCount, low) = _previewThree(
-      items.where((i) => i.low),
-      (a, b) => (a.qty - a.minimum).compareTo(b.qty - b.minimum),
-    );
-    final (expiryCount, expiry) = _previewThree(
-      items.where((i) => i.qty > 0 && i.expiring(now)),
-      (a, b) => a.expiry!.compareTo(b.expiry!),
-    );
-    final receipts = w.invoices
-        .incoming(w.branch)
-        .where((doc) => !doc.isNegativeStock)
-        .toList();
+    final allReceipts = w.invoices.incoming(w.branch);
+    final receipts = allReceipts.where((doc) => !doc.isNegativeStock).toList();
     final transfers = w.invoices.transfers(w.branch);
-    final (_, docs) = _previewThree(
-      {
-        for (final doc in receipts) doc.id: doc,
-        for (final doc in transfers) doc.id: doc,
-      }.values,
-      (a, b) => b.time.compareTo(a.time),
-    );
-    final log = w.log;
-    final lines = w.incomingPending
-        .expand(
-          (d) => (d['rows'] as List).map((l) => (d, l, w.expectedVariant(l))),
-        )
-        .take(3);
+    // The two lists are already sorted by date. Only their leading rows
+    // can appear in this preview. A transfer can also have a linked receipt.
+    final recent = {
+      for (final doc in receipts.take(3)) doc.id: doc,
+      for (final doc in transfers.take(3)) doc.id: doc,
+    }.values.toList()..sort((a, b) => b.time.compareTo(a.time));
+    final log = w.connected ? const <Movement>[] : w.log;
+    final incoming = w.incomingPending;
+    final lines = <(Map<String, dynamic>, Map, Variant?, int)>[];
+    var expected = 0;
+    for (final invoice in incoming) {
+      for (final row
+          in (invoice['rows'] as List? ?? const []).whereType<Map>()) {
+        final quantity = int.tryParse('${row['qty']}') ?? 0;
+        expected += quantity;
+        if (lines.length < 3) {
+          lines.add((invoice, row, w.expectedVariant(row), quantity));
+        }
+      }
+    }
+    final invoiceState = w.invoicesBusy
+        ? t('Loading invoices…', 'Падаан ачаалж байна…')
+        : w.connected && !w.invoices.hasRemote
+        ? t('Invoices unavailable', 'Падаан ачаалагдсангүй')
+        : w.invoiceError.isNotEmpty || w.invoices.partial
+        ? t('Partial data', 'Дутуу мэдээлэл')
+        : '';
     final display = _InvoiceDisplay(context, w);
     final g = width < 670 ? 12.0 : 16.0;
     final dual = width >= 685;
@@ -98,10 +89,12 @@ extension _Overview on _HomeState {
       String title,
       String count,
       Color tint,
-      VoidCallback goTo,
+      VoidCallback? goTo,
       List<Widget> rows,
-      String none,
-    ) => Panel(
+      String none, {
+      String? shortcut,
+      _Filter? filter,
+    }) => Panel(
       pad: 0,
       SizedBox(
         height: dual ? 241 : null,
@@ -110,7 +103,8 @@ extension _Overview on _HomeState {
           children: [
             InkWell(
               onTap: goTo,
-              child: Padding(
+              child: Ink(
+                color: paper,
                 padding: EdgeInsets.fromLTRB(narrow ? 12 : 17, 15, 14, 13),
                 child: Row(
                   children: [
@@ -129,17 +123,21 @@ extension _Overview on _HomeState {
                         ],
                       ),
                     ),
+                    if (shortcut != null && filter != null)
+                      InkWell(
+                        key: ValueKey('dash-${filter.name}'),
+                        onTap: () => go(_Page.inventory, filter),
+                        borderRadius: radius(8),
+                        child: badge(shortcut, tint),
+                      ),
                     gap(8),
-                    const Icon(
-                      Icons.arrow_forward_rounded,
-                      size: 18,
-                      color: muted,
-                    ),
+                    if (goTo != null)
+                      Icon(Icons.arrow_forward_rounded, size: 18, color: muted),
                   ],
                 ),
               ),
             ),
-            const Divider(height: 1, color: line),
+            Divider(height: 1, color: line),
             if (rows.isEmpty)
               Padding(
                 padding: EdgeInsets.symmetric(
@@ -160,35 +158,44 @@ extension _Overview on _HomeState {
     void onLow() => go(_Page.inventory, _Filter.low);
     void onExpiry() => go(_Page.inventory, _Filter.expiry);
     final lowPanel = block(
-      t('Low stock', 'Нөөц бага'),
-      balances ? nf.format(lowCount) : '',
+      t('Reorder list', 'Нөөц нөхөх'),
+      '',
       amber,
-      onLow,
+      stock == null ? null : onLow,
       [
-        for (final i in low)
+        for (final i in stock?.low.rows ?? const <Item>[])
           entry(
             itemIcon(i),
             i.name,
             '${i.ref}  ·  ${i.shelf}',
-            t('${i.qty} / min ${i.minimum}', '${i.qty} / доод ${i.minimum}'),
-            i.qty == 0 ? red : amber,
+            limit == null
+                ? t(
+                    '${i.qty} / min ${i.minimum}',
+                    '${i.qty} / доод ${i.minimum}',
+                  )
+                : nf.format(i.qty),
+            i.qty <= 0 ? red : amber,
             () => detail(i),
           ),
       ],
-      !balances
+      stock == null
           ? unavailable
           : t(
-              'All stocked items are above minimum.',
-              'Үлдэгдэл доод хэмжээнээс их байна.',
+              'No low balances in the loaded stock.',
+              'Уншсан үлдэгдэлд нөөц багатай бараа алга.',
             ),
+      shortcut: stock == null
+          ? null
+          : t('Zero · ${stock.empty}', 'Үлдэгдэлгүй · ${stock.empty}'),
+      filter: _Filter.empty,
     );
     final expiryPanel = block(
-      t('Near expiry', 'Хугацаа дөхсөн'),
-      balances ? nf.format(expiryCount) : '',
+      t('Expiry dates', 'Дуусах огноо'),
+      '',
       red,
-      onExpiry,
+      stock == null ? null : onExpiry,
       [
-        for (final i in expiry)
+        for (final i in stock?.expiry.rows ?? const <Item>[])
           entry(
             itemIcon(i),
             i.name,
@@ -202,29 +209,33 @@ extension _Overview on _HomeState {
             () => detail(i),
           ),
       ],
-      !balances
+      stock == null
           ? unavailable
           : t(
               'No expired lots or expiries in the next 30 days.',
               '30 хоногт хугацаа дуусах бараа байхгүй.',
             ),
+      shortcut: stock == null
+          ? null
+          : t('Expired · ${stock.expired}', 'Хэтэрсэн · ${stock.expired}'),
+      filter: _Filter.expired,
     );
     final incomingPanel = block(
       t('Incoming products', 'Ирэх бараа'),
-      '',
+      nf.format(expected) + t(' units', ' ш'),
       teal,
       () => go(_Page.incoming),
       [
-        for (final (d, l, v) in lines)
+        for (final (d, l, v, qty) in lines)
           entry(
             tileIcon(Icons.local_shipping_outlined, teal, size: 33),
-            v?.product.name ?? l['description'],
+            v?.product.name ?? l['description'] ?? l['ref'] ?? '—',
             [
               v?.ref ?? l['ref'],
               v?.label,
               d['number'],
             ].whereType<String>().join('  ·  '),
-            '× ${nf.format(int.parse(l['qty']))}',
+            '× ${nf.format(qty)}',
             teal,
             () => _openArrival(context, w, d),
           ),
@@ -237,7 +248,7 @@ extension _Overview on _HomeState {
       indigo,
       () => go(_Page.receipts),
       [
-        for (final d in docs)
+        for (final d in recent.take(3))
           entry(
             tileIcon(
               d.transfer
@@ -253,14 +264,76 @@ extension _Overview on _HomeState {
             () => display.show(d),
           ),
       ],
-      t('No invoices yet.', 'Падаан байхгүй.'),
+      invoiceState.isEmpty
+          ? t('No invoices yet.', 'Падаан байхгүй.')
+          : invoiceState,
+    );
+    Widget chart(Widget child) => Panel(
+      pad: cardWidth < 425 ? 14 : 18,
+      SizedBox(height: 244, child: child),
+    );
+    final historyChart = chart(
+      w.connected
+          ? Column(
+              children: [
+                if (invoiceState.isNotEmpty)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: label(invoiceState, size: 12, color: amber),
+                  ),
+                Expanded(
+                  child: MovementChart.documents(
+                    receipts: receipts,
+                    transfers: transfers,
+                    mn: w.mn,
+                  ),
+                ),
+              ],
+            )
+          : MovementChart(movements: log, mn: w.mn),
+    );
+    final groups = chart(
+      _StockBreakdown(w, stock, (byBrand, name) {
+        go(_Page.inventory, _Filter.available);
+        update(() {
+          if (byBrand) {
+            catalogBrand = name;
+          } else {
+            category = name;
+          }
+        });
+      }),
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         hero(width),
+        if (skipped > 0)
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: label(
+              t(
+                'Partial stock totals · $skipped fractional or missing balances excluded',
+                'Дутуу үлдэгдэл · Бутархай эсвэл тоо дутуу $skipped мөрийг хассан',
+              ),
+              lines: 3,
+              color: amber,
+              size: 13,
+            ),
+          ),
+        gap(g),
+        overviewTiles(width, g, stock, incoming.length, expected),
+        _attention(stock, allReceipts, transfers, incoming.length, g),
+        if (_canCompare(w)) ...[
+          gap(g),
+          _BranchComparison(
+            key: ValueKey((w.branch, w.branchIds[w.branch])),
+            w: w,
+          ),
+        ],
         gap(g),
         for (final pair in [
+          (historyChart, groups),
           (lowPanel, expiryPanel),
           (incomingPanel, invoicePanel),
         ]) ...[
@@ -279,20 +352,6 @@ extension _Overview on _HomeState {
           ],
           gap(g),
         ],
-        Panel(
-          pad: width < 425 ? 14 : 20,
-          SizedBox(
-            height: 244,
-            child: w.connected
-                ? MovementChart.documents(
-                    receipts: receipts,
-                    transfers: transfers,
-                    mn: w.mn,
-                  )
-                : MovementChart(movements: log, mn: w.mn),
-          ),
-        ),
-        gap(g),
         if (w.connected)
           serverActivity(preview: true)
         else
@@ -303,108 +362,164 @@ extension _Overview on _HomeState {
 
   Widget hero(double width) {
     final small = width < 620;
-    final narrow = width < 380;
-    final pad = small ? 18.0 : 28.0;
-    final h = small ? 180.0 : 171.0;
-    final visualWidth = small
-        ? math.min(222.0, width * .50)
-        : math.min(width * .47, 520.0);
-    final now = DateTime.now();
+    final compact = width < 380;
     final dateText = w.mn
-        ? DateFormat('yyyy.MM.dd, EEEE', 'mn').format(now)
-        : DateFormat('EEEE, MMMM d, y', 'en').format(now);
-    final heroTitle = t('Warehouse overview', 'Агуулахын тойм');
-    final dateRow = Row(
-      children: [
-        const Icon(Icons.calendar_today_outlined, size: 15, color: indigo),
-        gap(8),
-        Flexible(
-          child: label(dateText, size: 13, color: const Color(0xff385880)),
-        ),
-      ],
+        ? DateFormat('yyyy.MM.dd, EEEE', 'mn').format(DateTime.now())
+        : DateFormat('EEEE, MMMM d, y', 'en').format(DateTime.now());
+    final refresh = w.lastStockRefresh;
+    final busy = w.onlineBusy || w.invoicesBusy || w.sending;
+    final time = refresh == null ? '' : DateFormat('HH:mm').format(refresh);
+    final canReview =
+        w.remote != null &&
+        w.session != null &&
+        CountAccess.fromUser(w.session!.access) != CountAccess.none;
+    final draft = w.counts.draft(w.branch).length;
+    void review() => showDialog<void>(
+      context: context,
+      builder: (_) => _ServerCountHistory(w, review: true),
     );
     final actions = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         Flexible(
           child: primary(
-            t('Receipts', 'Орлого'),
-            actionIcon(ActionType.receive),
-            () => go(_Page.receipts),
+            t(small ? 'Add invoice' : 'Add incoming invoice', 'Падаан нэмэх'),
+            Icons.add_rounded,
+            w.sending || (!w.connected && w.invoices.hasRemote)
+                ? null
+                : () => _openArrival(context, w),
           ),
         ),
-        gap(narrow ? 7 : 11),
+        gap(compact ? 6 : 10),
         Flexible(
           child: primary(
-            t('Transfers', 'Шилжүүлэг'),
-            actionIcon(ActionType.transfer),
-            () => go(_Page.transfers),
+            draft > 0
+                ? t('Resume count ($draft)', 'Үргэлжлүүлэх ($draft)')
+                : t('Count stock', 'Тоолох'),
+            Icons.fact_check_outlined,
+            () => countStock(),
             secondary: true,
           ),
         ),
+        if (canReview) ...[
+          gap(compact ? 5 : 10),
+          if (width < 950)
+            IconButton.filledTonal(
+              tooltip: t('Review counts', 'Тооллого хянах'),
+              icon: const Icon(Icons.rule_rounded),
+              onPressed: busy ? null : review,
+            )
+          else
+            Flexible(
+              child: primary(
+                t('Review counts', 'Тооллого хянах'),
+                Icons.rule_rounded,
+                busy ? null : review,
+                secondary: true,
+              ),
+            ),
+        ],
       ],
     );
-    return Container(
-      height: h,
-      clipBehavior: Clip.antiAlias,
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          colors: [Color(0xffeef4ff), Color(0xffe4efff), Color(0xffd6efee)],
-          stops: [0, .55, 1],
+    final stacked = width < (canReview ? 930 : 810);
+    final title = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        FittedBox(
+          alignment: Alignment.centerLeft,
+          fit: BoxFit.scaleDown,
+          child: label(
+            t('Warehouse overview', 'Агуулахын тойм'),
+            size: small ? 25 : 31,
+            weight: FontWeight.w800,
+          ),
         ),
-        borderRadius: radius(18),
-        border: Border.all(color: const Color(0xffd1e3f0)),
-      ),
-      child: Stack(
-        children: [
-          Positioned(
-            top: small ? 20 : 4,
-            bottom: small ? 57 : 0,
-            right: small ? 0 : width * .03,
-            width: visualWidth,
-            child: const WarehouseArt(),
-          ),
-          Positioned(
-            left: pad,
-            top: small ? 17 : 20,
-            right: small ? pad : visualWidth + 8,
-            child: dateRow,
-          ),
-          Positioned(
-            left: pad,
-            top: small ? 49 : 44,
-            width: small ? width * .47 : width - visualWidth - pad - 12,
-            child: small
-                ? Text(
-                    heroTitle,
-                    style: txt(
-                      narrow ? 22 : 25,
-                      FontWeight.w700,
-                    ).copyWith(height: 1.1),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  )
-                : FittedBox(
-                    alignment: Alignment.centerLeft,
-                    fit: BoxFit.scaleDown,
-                    child: label(heroTitle, size: 34, weight: FontWeight.w700),
+        gap(5),
+        Wrap(
+          spacing: 14,
+          runSpacing: 4,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.calendar_today_outlined, size: 14, color: muted),
+                gap(6),
+                Flexible(child: label(dateText, size: 13, color: muted)),
+              ],
+            ),
+            if (w.connected)
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    w.onlineBusy
+                        ? Icons.sync_rounded
+                        : refresh == null
+                        ? Icons.cloud_off_outlined
+                        : Icons.cloud_done_outlined,
+                    size: 16,
+                    color: w.onlineBusy
+                        ? muted
+                        : refresh == null
+                        ? amber
+                        : teal,
                   ),
-          ),
-          Positioned(
-            bottom: small ? 17 : 19,
-            left: pad,
-            right: small ? pad : visualWidth + 4,
-            child: Align(alignment: Alignment.centerLeft, child: actions),
+                  gap(5),
+                  Flexible(
+                    child: label(
+                      w.onlineBusy
+                          ? t('Refreshing stock…', 'Шинэчилж байна…')
+                          : refresh == null
+                          ? t('Stock unavailable', 'Үлдэгдэл ачаалагдсангүй')
+                          : t('Stock updated $time', 'Шинэчилсэн $time'),
+                      size: 13,
+                      color: refresh == null && !w.onlineBusy ? amber : muted,
+                    ),
+                  ),
+                ],
+              ),
+          ],
+        ),
+      ],
+    );
+    final toolbar = Row(
+      children: [
+        Expanded(child: title),
+        if (w.connected) ...[
+          gap(8),
+          IconButton.outlined(
+            key: const ValueKey('dash-refresh'),
+            style: IconButton.styleFrom(
+              backgroundColor: cardSurface,
+              foregroundColor: indigo,
+              side: BorderSide(color: panelEdge),
+              shape: RoundedRectangleBorder(borderRadius: radius(10)),
+              minimumSize: const Size.square(44),
+            ),
+            tooltip: t('Refresh overview', 'Тойм шинэчлэх'),
+            onPressed: busy ? null : () => w.refreshOnline(),
+            icon: const Icon(Icons.refresh_rounded, size: 21),
           ),
         ],
-      ),
+        if (!stacked) ...[gap(10), actions],
+      ],
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        toolbar,
+        if (stacked) ...[gap(14), actions],
+        if (!small) gap(6),
+      ],
     );
   }
 
   Widget stockBadge(Item i) {
     if (i.qty == 0) return badge(t('Out of stock', 'Дууссан'), red);
     if (expired(i)) return badge(t('Expired', 'Хугацаа хэтэрсэн'), red);
-    if (i.low) return badge(t('${i.qty} left', '${i.qty} үлдсэн'), amber);
+    if (i.qty <= (alertLimit ?? i.minimum)) {
+      return badge(t('${i.qty} left', '${i.qty} үлдсэн'), amber);
+    }
     if (soon(i)) return badge(t('Expiring', 'Дуусах дөхсөн'), red);
     return badge(t('In stock', 'Бэлэн'), teal);
   }

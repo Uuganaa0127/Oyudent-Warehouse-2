@@ -1,5 +1,40 @@
 part of 'warehouse_api.dart';
 
+extension WarehouseLotLookup on WarehouseApi {
+  /// Variant barcodes are unique across the shared catalogue. A branch's
+  /// stock list can omit variants that have no balance or belong elsewhere.
+  Future<bool> lotNumberInUse(String value, {String? exceptVariantId}) async {
+    final code = _required(value);
+    final rows = await _list(
+      '/product/variant/list',
+      query: {...WarehouseApi._all, 'barcode': code},
+    );
+    // Older servers ignore the filter and return the entire directory.
+    final key = code.toLowerCase();
+    for (final row in rows) {
+      if (exceptVariantId != null &&
+          _catalogId(row, const [
+                'product_variant_id',
+                'variant_id',
+                'variantId',
+                'productVariantId',
+                'id',
+              ]) ==
+              exceptVariantId) {
+        continue;
+      }
+      if (const [
+        'barcode',
+        'barCode',
+        'bar_code',
+      ].any((field) => _text(row[field]).toLowerCase() == key)) {
+        return true;
+      }
+    }
+    return false;
+  }
+}
+
 /// Catalog references can be shared. Documents require a verified owner. A
 /// legacy stock response is sometimes entirely unlabelled, but mixed ledgers
 /// cannot assign their anonymous rows to the requested branch.
@@ -63,6 +98,19 @@ extension _Pagination on WarehouseApi {
         // discard the first set of lots when opening a large receipt.
         if (!restart && current == 1 && page.number == 0) zeroBased = true;
         allScoped &= page.scoped;
+        // The shared Go paginator can encode an empty search as a nil slice.
+        if (path == '/product/variant/list' &&
+            branch == null &&
+            params.containsKey('barcode') &&
+            current == 1 &&
+            !restart &&
+            data.containsKey('items') &&
+            data['items'] == null &&
+            data['total'] == 0 &&
+            !data.containsKey('errors') &&
+            !page.more) {
+          return [];
+        }
         final rows = _rows(page.rows);
         // Some unpaginated responses send a zeroed pager with real rows.
         final unpaged =
@@ -280,6 +328,7 @@ extension _Pagination on WarehouseApi {
   WarehouseApiRow _scopedRow(WarehouseApiRow row, String branch) {
     // The common case is a flat server row. Avoid copying every field of
     // every stock and variant when no nested branch has to be filtered.
+    if (!row.values.any((value) => value is Map || value is List)) return row;
     WarehouseApiRow? result;
     for (final entry in row.entries) {
       final value = entry.value;

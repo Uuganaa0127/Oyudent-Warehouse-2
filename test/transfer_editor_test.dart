@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:oyudent_warehouse/login_api.dart';
 import 'package:oyudent_warehouse/main.dart';
 import 'package:oyudent_warehouse/stock.dart';
+import 'package:oyudent_warehouse/warehouse_api.dart';
 
 Finder key(String id) => find.byKey(ValueKey(id));
 Future<void> tap(WidgetTester t, Finder finder) async {
@@ -19,6 +20,7 @@ Future<void> tap(WidgetTester t, Finder finder) async {
 
 class TransferServer {
   String status = 'ORDER_STATUS_RETURNED';
+  bool alsoShipping = false;
   bool stale = false;
   int reads = 0;
   final posts = <Map<String, dynamic>>[];
@@ -58,7 +60,7 @@ class TransferServer {
       expectSync(r.method, 'POST');
       expectSync(path, '/order/');
       posts.add(jsonDecode(utf8.decode(r.bodyBytes)));
-      return ok({'id': 'order-42'});
+      return ok('order-42');
     }
     switch (path) {
       case '/branch/ref':
@@ -67,7 +69,18 @@ class TransferServer {
           {'id': 'b2', 'name': 'Centech'},
         ]);
       case '/order/list':
-        return ok([if (branch == 'b1') order]);
+        return ok([
+          if (branch == 'b1') ...[
+            order,
+            if (alsoShipping)
+              {
+                ...order,
+                'id': 'order-43',
+                'invoice_number': 'TR-43',
+                'status_code': 'ORDER_STATUS_SHIPPING',
+              },
+          ],
+        ]);
       case '/order/detail/order-42':
         expectSync(branch, 'b1');
         reads++;
@@ -133,6 +146,61 @@ void main() {
     await f.load();
   });
 
+  test('Returned transfer confirms only the original POS order ID', () async {
+    late Map<String, dynamic> response;
+    var writes = 0;
+    final client = MockClient((req) async {
+      expect(req.method, 'POST');
+      expect(req.url.path, endsWith('/order/'));
+      writes++;
+      return http.Response(jsonEncode({'status': 'success', ...response}), 200);
+    });
+    addTearDown(client.close);
+    final api = WarehouseApi('fixture', client: client);
+    const id = 'order-42';
+    Future<void> edit() => api.updateReturnedTransfer('b1', id, {
+      'id': id,
+      'branchId': 'b1',
+      'companyId': 'c2',
+      'items': TransferServer().order['items'],
+    });
+    for (final reply in [
+      {'data': id},
+      {
+        'data': {'id': id},
+      },
+      {
+        'data': {'order_id': id},
+      },
+      {'id': id},
+    ]) {
+      response = reply;
+      await edit();
+    }
+    final unconfirmed = throwsA(
+      isA<WarehouseApiException>().having(
+        (e) => e.uncertain,
+        'uncertain',
+        true,
+      ),
+    );
+    for (final reply in [
+      {'data': 'other'},
+      {
+        'data': {'id': 'other'},
+      },
+      {
+        'data': {'order_id': 'other'},
+      },
+      {'data': id, 'id': 'other'},
+      {'data': null},
+    ]) {
+      response = reply;
+      await expectLater(edit(), unconfirmed);
+    }
+    expect(writes, 9, reason: 'Never retry an unconfirmed edit');
+  });
+
   testWidgets('Receipt previews show the invoice and date without the brand', (
     t,
   ) async {
@@ -193,4 +261,70 @@ void main() {
     expect(find.textContaining('POS allows edits'), findsOneWidget);
     expect(server.posts, isEmpty);
   });
+
+  testWidgets(
+    'Only pending transfers enter the dispatch filter, with no stock writes',
+    (t) async {
+      final server = TransferServer()
+        ..status = 'ORDER_STATUS_PENDING'
+        ..alsoShipping = true;
+      final w = await server.start(t);
+      await tap(t, find.text('Transfers'));
+      final docs = w.invoices.transfers(w.branch);
+      final waiting = docs.singleWhere((doc) => doc.status == 'PENDING');
+      final shipped = docs.singleWhere((doc) => doc.status == 'SHIPPING');
+      expect(find.text('1 pending dispatch'), findsOneWidget);
+      expect(find.text('Pending dispatch'), findsOneWidget);
+      expect(find.text('In transit'), findsOneWidget);
+      await tap(t, key('transfer-filter-pending'));
+      expect(key('invoice-${shipped.id}'), findsNothing);
+      expect(key('invoice-${waiting.id}'), findsOneWidget);
+      await tap(t, key('transfer-filter-pending'));
+      await tap(t, key('invoice-${shipped.id}'));
+      expect(key('transfer-status-shipping'), findsOneWidget);
+      expect(find.textContaining('automatic TR- invoice'), findsOneWidget);
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      await tap(t, key('invoice-${waiting.id}'));
+      expect(key('transfer-status-pending'), findsOneWidget);
+      expect(
+        find.textContaining('Dispatch it once from Warehouse, POS or Admin'),
+        findsOneWidget,
+      );
+      expect(key('edit-transfer'), findsNothing);
+      expect(server.posts, isEmpty);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets('Mongolian pending guidance is visible on a phone', (t) async {
+    final server = TransferServer()..status = 'ORDER_STATUS_PENDING';
+    final w = await server.start(t);
+    await tap(t, find.text('Transfers'));
+    w.mn = true;
+    w.changedView();
+    t.view.physicalSize = const Size(360, 950);
+    await t.pumpAndSettle();
+    expect(find.text('Илгээхийг хүлээж буй'), findsOneWidget);
+    await tap(t, key('invoice-${w.invoices.transfers(w.branch).single.id}'));
+    expect(key('transfer-status-pending'), findsOneWidget);
+    expect(find.textContaining('Захиалга хадгалагдсан'), findsOneWidget);
+    expect(server.posts, isEmpty);
+    expect(t.takeException(), isNull);
+  });
+
+  for (final (code, stage, detail) in [
+    ('', 'unavailable', 'no order status'),
+    ('ORDER_STATUS_HELD', 'other', 'HELD'),
+  ]) {
+    testWidgets('A $stage status does not imply stock movement', (t) async {
+      final server = TransferServer()..status = code;
+      await server.open(t);
+      expect(key('transfer-status-$stage'), findsOneWidget);
+      expect(find.textContaining(detail), findsOneWidget);
+      expect(key('transfer-filter-pending'), findsNothing);
+      expect(key('edit-transfer'), findsNothing);
+      expect(server.posts, isEmpty);
+    });
+  }
 }

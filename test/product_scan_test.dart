@@ -40,7 +40,7 @@ void main() {
   ) async {
     final codes = <String>[];
     await open(t, Workspace(StockBook.empty()), codes);
-    expect(find.text('Scan QR or barcode'), findsOneWidget);
+    expect(find.text('Scan QR or lot number'), findsOneWidget);
     await t.enterText(input, '  0012345  ');
     await t.testTextInput.receiveAction(TextInputAction.done);
     await t.pumpAndSettle();
@@ -53,7 +53,7 @@ void main() {
   ) async {
     final codes = <String>[];
     await open(t, Workspace(StockBook.empty())..mn = true, codes);
-    expect(find.text('QR эсвэл баркод уншуулах'), findsOneWidget);
+    expect(find.text('QR эсвэл цувралын дугаар уншуулах'), findsOneWidget);
     await t.tap(apply);
     await t.pumpAndSettle();
     expect(find.text('Нэг код оруулна уу.'), findsOneWidget);

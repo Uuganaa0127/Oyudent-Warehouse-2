@@ -495,12 +495,12 @@ class _ReferencesState extends State<_ReferencesPage> {
         ),
         IconButton(
           tooltip: t('Edit', 'Засах'),
-          icon: const Icon(Icons.edit_outlined, size: 18, color: indigo),
+          icon: Icon(Icons.edit_outlined, size: 18, color: indigo),
           onPressed: editable ? () => edit(local: local, original: row) : null,
         ),
         IconButton(
           tooltip: t('Remove', 'Хасах'),
-          icon: const Icon(Icons.delete_outline, size: 18, color: muted),
+          icon: Icon(Icons.delete_outline, size: 18, color: muted),
           onPressed: editable && canRemove
               ? () => remove(name, local: local, row: row)
               : null,
@@ -549,7 +549,7 @@ class _ReferencesState extends State<_ReferencesPage> {
                 selected: g.key == field,
                 selectedColor: soft,
                 showCheckmark: false,
-                backgroundColor: white,
+                backgroundColor: cardSurface,
                 labelStyle: txt(
                   13,
                   FontWeight.w600,
@@ -642,7 +642,7 @@ class _ReferencesState extends State<_ReferencesPage> {
                     builder: (page) => Column(
                       children: [
                         for (final row in page) ...[
-                          const Divider(height: 1, color: line),
+                          Divider(height: 1, color: line),
                           item(
                             row.name.isNotEmpty
                                 ? row.name
@@ -672,7 +672,7 @@ class _ReferencesState extends State<_ReferencesPage> {
                     builder: (page) => Column(
                       children: [
                         for (final option in page) ...[
-                          const Divider(height: 1, color: line),
+                          Divider(height: 1, color: line),
                           item(
                             field == 'category'
                                 ? w.category(option.value)

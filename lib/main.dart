@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show compute;
+import 'package:flutter/foundation.dart' show compute, listEquals;
 import 'package:image/image.dart' as raster;
 
 import 'pick_photos.dart';
@@ -16,15 +16,18 @@ import 'package:material_ui/material_ui.dart';
 
 import 'storage_io.dart' if (dart.library.js_interop) 'storage_web.dart';
 import 'stock.dart';
+import 'stock_forecast.dart';
 import 'barcode128.dart';
 import 'label_export_io.dart'
     if (dart.library.js_interop) 'label_export_web.dart';
 import 'catalog_options.dart';
 import 'invoices.dart';
+import 'money.dart' show vatPercent, withVat, withoutVat;
 import 'receipt_revision.dart';
 import 'receipt_links.dart';
 import 'local_receipt_edit.dart';
 import 'transfer_revision.dart';
+import 'transfer_lot.dart';
 import 'login_api.dart';
 
 import 'package:crypto/crypto.dart' show sha256;
@@ -37,6 +40,8 @@ import 'warehouse_ai.dart';
 import 'package:http/http.dart' as http;
 
 import 'invoice_reader.dart';
+import 'invoice_pricing.dart';
+import 'local_ai_setup.dart';
 import 'brand_reader.dart';
 import 'brand_models.dart';
 import 'product_export.dart';
@@ -44,15 +49,19 @@ import 'ai_setup.dart';
 import 'local_runtime.dart';
 import 'qwen_download.dart';
 import 'learning.dart';
+import 'supplier_review.dart';
 import 'receipt_draft.dart';
 import 'warehouse_art.dart';
 import 'chart.dart';
+
+export 'money.dart' show vatPercent, withVat, withoutVat;
 
 part 'design.dart';
 part 'pagination.dart';
 part 'date_input.dart';
 part 'product_scan.dart';
 part 'login_page.dart';
+part 'local_ai_dialog.dart';
 part 'ai_approvals.dart';
 part 'approved_import.dart';
 part 'connected_actions.dart';
@@ -60,6 +69,11 @@ part 'connected_controls.dart';
 part 'brand_filter.dart';
 part 'shell.dart';
 part 'overview.dart';
+part 'overview_dashboard.dart';
+part 'attention.dart';
+part 'planning.dart';
+part 'shelf_scan.dart';
+part 'supplier_review_panel.dart';
 part 'inventory.dart';
 part 'server_activity.dart';
 part 'operations.dart';
@@ -68,14 +82,26 @@ part 'catalog_picker.dart';
 part 'photos.dart';
 part 'labels.dart';
 part 'count_page.dart';
+part 'count_session.dart';
+part 'count_entry_dialog.dart';
+part 'count_history.dart';
+part 'count_correction.dart';
 part 'count_lot_picker.dart';
+part 'count_change.dart';
+part 'count_shelf_sync.dart';
+part 'count_receipt_sync.dart';
 part 'count_receipts.dart';
 part 'count_batches.dart';
 part 'product_list.dart';
+part 'product_editor.dart';
 part 'locations.dart';
 part 'invoice_pages.dart';
 part 'invoice_editor.dart';
+part 'transfer_tracking_panel.dart';
+part 'dispatch_dialog.dart';
 part 'receipt_form.dart';
+part 'receipt_confirmation.dart';
+part 'invoice_pricing_panel.dart';
 part 'transfer_form.dart';
 part 'invoice_review.dart';
 part 'incoming.dart';
@@ -87,11 +113,7 @@ part 'ai_setup_panel.dart';
 part 'local_drafts.dart';
 part 'references.dart';
 
-const demoVersion = '0.4.21';
-const vatPercent = 10;
-int withVat(int net) => (net * (100 + vatPercent) + 50) ~/ 100;
-int withoutVat(int gross) =>
-    (gross * 100 + (100 + vatPercent) ~/ 2) ~/ (100 + vatPercent);
+const demoVersion = '0.5.2';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -120,14 +142,21 @@ class Workspace extends ChangeNotifier {
     this.readProfile,
     this.saveProfile,
     this.showLogin = false,
-    this.apiClient,
+    LocalAiSetup? aiSetup,
+    http.Client? apiClient,
     this.pick = pickPhotos,
     this.hardware = noGpu,
-  }) {
+  }) : aiSetup = aiSetup ?? LocalAiSetup(),
+       _providedClient = apiClient {
     invoices = InvoiceBook.demo(book);
   }
   late InvoiceBook invoices;
-  final http.Client? apiClient;
+  // Share keep-alive connections between catalog, inbox and invoice reads.
+  // Injected clients belong to the caller. A login owns its own pool.
+  final http.Client? _providedClient;
+  http.Client? _sessionClient;
+  http.Client? get apiClient => _providedClient ?? _sessionClient;
+  DateTime? lastStockRefresh;
   LoginSession? session;
   bool showLogin, launchAI = false;
   bool get connected => session != null;
@@ -216,6 +245,7 @@ class Workspace extends ChangeNotifier {
     showLogin = false;
     launchAI = ai;
     if (account == null) {
+      preLoginModel = null;
       notifyListeners();
       return;
     }
@@ -225,6 +255,7 @@ class Workspace extends ChangeNotifier {
     loadFailed = false;
     learning.stop();
     session = account;
+    if (_providedClient == null) _sessionClient = http.Client();
     api = WarehouseApi(account.token, client: apiClient);
     _clearBranch();
     _restoreNotes({});
@@ -233,6 +264,7 @@ class Workspace extends ChangeNotifier {
 
   void _clearBranch() {
     _invoiceRequest++;
+    lastStockRefresh = null;
     remote = null;
     book = StockBook.empty();
     invoices = InvoiceBook();
@@ -261,7 +293,10 @@ class Workspace extends ChangeNotifier {
     commit();
   }
 
-  Future<void> refreshOnline({bool initial = false}) async {
+  Future<void> refreshOnline({
+    bool initial = false,
+    bool waitForInvoices = false,
+  }) async {
     final service = api;
     if (service == null || !connected) return;
     final generation = ++_generation;
@@ -286,6 +321,8 @@ class Workspace extends ChangeNotifier {
           loadFailed = true;
         }
       }
+      final saveAiChoice = initial && preLoginModel != null;
+      if (initial) preLoginModel = null;
       final source = ConnectedWarehouse(service);
       final allowed = await source.branchChoices();
       if (generation != _generation) return;
@@ -296,17 +333,22 @@ class Workspace extends ChangeNotifier {
         );
       }
       _useDirectory(allowed);
+      if (saveAiChoice) _persist();
       if (needsBranch) return;
       notifyListeners();
       final loaded = await source.load(branch, branchId);
       if (generation != _generation) return;
       remote = loaded;
       book = loaded.book;
+      lastStockRefresh = loaded.stockAvailable ? DateTime.now() : null;
       locations = loaded.locations;
       refs = loaded.refs;
       _restorePlans();
-      unawaited(refreshInvoices());
+      // The directory was just verified for this generation and account.
+      // An independent refresh still validates access with /branch/ref.
+      final refreshed = _refreshInvoices(allowed);
       unawaited(syncInbox());
+      if (waitForInvoices) await refreshed;
     } on InvoiceSignInExpired {
       if (generation == _generation) signOut();
     } catch (error) {
@@ -342,13 +384,17 @@ class Workspace extends ChangeNotifier {
   // POST confirmation and appearance in the admin list are separate events.
   // Keep acknowledgments in this account's session only. Never synthesize
   // stock, an editable receipt or a second POST to fill a delayed read.
-  final _awaitingReceipts = <(String, String, String), String>{};
+  final _awaitingReceipts = <(String, String, String), _PostedReceipt>{};
+  // Never offer a second dispatch while the first write is unverified.
+  final _checkingDispatches = <(String, String)>{};
   List<String> get awaitingReceiptNumbers => [
     for (final key in _awaitingReceipts.keys)
       if (key.$1 == branchIds[branch]) key.$2,
   ];
 
-  Future<void> refreshInvoices() async {
+  Future<void> refreshInvoices() => _refreshInvoices(null);
+
+  Future<void> _refreshInvoices(List<ConnectedBranch>? directory) async {
     final user = session;
     if (user == null) return;
     final request = ++_invoiceRequest;
@@ -361,6 +407,7 @@ class Workspace extends ChangeNotifier {
         baseUrl: InvoiceBook.defaultBaseUrl,
         token: user.token,
         branchIds: Map.of(branchIds),
+        verifiedDirectory: directory,
         catalogs: {branch: book},
         previousReceipts: invoices.incoming(branch),
         client: apiClient,
@@ -378,22 +425,10 @@ class Workspace extends ChangeNotifier {
         );
       }
       if (_awaitingReceipts.isNotEmpty && !result.receiptsIncomplete(site)) {
-        final received = result.incoming(branch);
-        _awaitingReceipts.removeWhere(
-          (key, id) =>
-              key.$1 == site &&
-              received.any(
-                (doc) =>
-                    doc.branchId == site &&
-                    (id.isNotEmpty
-                        ? doc.remoteId == id
-                        : doc.number.trim().toLowerCase() ==
-                                  key.$2.toLowerCase() &&
-                              (sameBrand(doc.supplier, key.$3) ||
-                                  doc.lines.any(
-                                    (l) => sameBrand(l.brand, key.$3),
-                                  ))),
-              ),
+        await _verifyPostedReceipts(
+          site,
+          request,
+          directory == null ? null : remote,
         );
       }
     } on InvoiceSignInExpired {
@@ -414,7 +449,11 @@ class Workspace extends ChangeNotifier {
   }
 
   void signOut() {
+    _closeTransport();
+    lastStockRefresh = null;
+    preLoginModel = null;
     _awaitingReceipts.clear();
+    _checkingDispatches.clear();
     unawaited(flushDrafts());
     ++_generation;
     ++_invoiceRequest;
@@ -438,6 +477,19 @@ class Workspace extends ChangeNotifier {
     showLogin = true;
     invoices.clearRemote();
     notifyListeners();
+  }
+
+  void _closeTransport() {
+    _sessionClient?.close();
+    _sessionClient = null;
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _aiRevision++;
+    _closeTransport();
+    super.dispose();
   }
 
   void changedView() => notifyListeners();
@@ -505,37 +557,126 @@ class Workspace extends ChangeNotifier {
   }
 
   Hardware hardware;
+  final LocalAiSetup aiSetup;
+  LocalAiStatus? deviceAI;
+  int _aiRevision = 0;
+  bool _disposed = false;
+  String? _deviceAiDefault;
   MatchLearning learning = MatchLearning();
   bool checking = false;
   LocalRuntime? get engine => LocalRuntime.active;
-  bool get readerAvailable => hardware.reader || engine?.cpu == true;
+  bool get readerAvailable => hardware.reader || engine != null;
   bool get readerActive => localAI && readerAvailable;
-  bool get trainingActive => readerActive && learning.enabled;
+  bool get matchingActive => readerActive && learning.enabled;
+  bool get trainingActive =>
+      matchingActive && (hardware.trainer || engine != null);
 
   void enableLocalAi(LocalRuntime runtime) {
+    _aiRevision++;
+    checking = false;
     LocalRuntime.active = runtime;
     localAI = true;
     readerModel = 'qwen';
     productAI = true;
     productModel = runtime.model;
+    if (!connected) {
+      _deviceAiDefault = runtime.model;
+      if (showLogin) preLoginModel = runtime.model;
+    }
     commit();
   }
 
-  Future<void> refreshHardware() async {
+  // Never block sign-in on Python. A successful model test supersedes any
+  // older hardware probe, including one still waiting for the GPU driver.
+  Future<void> refreshHardware({
+    Future<LocalRuntime?> Function() findRuntime = loadLocalAi,
+  }) async {
     if (checking) return;
+    final revision = ++_aiRevision;
     checking = true;
     notifyListeners();
-    hardware = await checkHardware();
-    LocalRuntime.active = await loadLocalAi();
-    checking = false;
-    if (!readerAvailable) localAI = false;
-    if (!readerActive) learning.stop();
+    final installed = findRuntime();
+    try {
+      final info = await aiSetup.probe();
+      if (revision != _aiRevision) return;
+      _recordDevice(info);
+      if (info.eligible && info.freeMiB >= 512) {
+        unawaited(_probeTrainer(info.gpu));
+      }
+    } catch (_) {
+      if (revision == _aiRevision) deviceAI = null;
+    } finally {
+      final runtime = await installed;
+      if (revision == _aiRevision) {
+        LocalRuntime.active = runtime;
+        if (!readerAvailable) localAI = false;
+        if (!readerActive) learning.stop();
+        checking = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> _probeTrainer(String gpu) async {
+    final available = await checkTrainer();
+    if (hardware.gpu != gpu || hardware.trainer == available || _disposed) {
+      return;
+    }
+    hardware = (gpu: gpu, reader: hardware.reader, trainer: available);
     notifyListeners();
   }
 
-  void learnReviewed(List<ReceiptRow> rows) {
-    if (!trainingActive || !learning.collect(rows, book)) return;
-    unawaited(trainMatcher());
+  void _recordDevice(LocalAiStatus info) {
+    deviceAI = info;
+    hardware = (
+      gpu: info.gpu,
+      reader: info.ready,
+      trainer: hardware.trainer && hardware.gpu == info.gpu,
+    );
+  }
+
+  void updateDeviceAI(LocalAiStatus info) {
+    _aiRevision++;
+    checking = false;
+    _recordDevice(info);
+    notifyListeners();
+  }
+
+  void enableDeviceAI(LocalAiStatus info) {
+    if (!info.started || !info.ready) throw const FormatException('start');
+    LocalRuntime.active = null;
+    _aiRevision++;
+    checking = false;
+    _recordDevice(info);
+    readerModel = productModel = info.modelId;
+    if (!connected) {
+      _deviceAiDefault = info.modelId;
+      if (showLogin) preLoginModel = info.modelId;
+    }
+    localAI = productAI = true;
+    commit();
+  }
+
+  void disableDeviceAI() {
+    localAI = productAI = false;
+    if (!connected) {
+      _deviceAiDefault = null;
+      if (showLogin) preLoginModel = '';
+    }
+    learning.stop();
+    commit();
+  }
+
+  void learnReviewed(List<ReceiptRow> rows, {String manufacturer = ''}) {
+    if (!matchingActive ||
+        !learning.collect(rows, book, manufacturer: manufacturer)) {
+      return;
+    }
+    if (trainingActive) {
+      unawaited(trainMatcher());
+    } else {
+      commit();
+    }
   }
 
   Future<void> trainMatcher() async {
@@ -547,6 +688,8 @@ class Workspace extends ChangeNotifier {
     if (learner == learning) commit();
   }
 
+  // An explicit pre-login choice transfers once to the next account profile.
+  String? preLoginModel;
   bool localAI = false;
   bool productAI = false;
   String productModel = 'auto';
@@ -564,12 +707,19 @@ class Workspace extends ChangeNotifier {
   StockBook book;
   final Future<void> Function(String)? save;
   Branch branch = Branch.oyudent;
-  bool mn = false, loadFailed = false, saveFailed = false;
+  bool mn = false, dark = false, loadFailed = false, saveFailed = false;
+  final syncChecks = <String>{};
+
+  void recordCountCheck(String id, {required bool needed}) {
+    if (needed ? syncChecks.add(id) : syncChecks.remove(id)) commit();
+  }
+
   Future<void> pending = Future.value();
   List<Item> get items => book.items.where((i) => i.branch == branch).toList();
   List<Movement> get log =>
       book.movements.where((m) => m.branch == branch).toList();
   String t(String en, String mon) => mn ? mon : en;
+  String get barcodeLotLabel => t('Lot number', 'Цувралын дугаар');
   String get branchName => branch == Branch.oyudent ? 'Oyudent' : 'Centech';
   String get destination => branch == Branch.oyudent ? 'Centech' : 'Oyudent';
   String action(ActionType type) => switch (type) {
@@ -595,6 +745,10 @@ class Workspace extends ChangeNotifier {
         };
   void restore(String data) {
     final json = jsonDecode(data) as Map<String, dynamic>;
+    _deviceAiDefault =
+        const {'qwen', 'cpu:qwen', 'gemma'}.contains(json['deviceAI'])
+        ? json['deviceAI'] as String
+        : null;
     final restored = StockBook.fromJson(json['book']);
     final selected = Branch.values.byName(json['branch']);
     mn = json['mn'] as bool;
@@ -612,6 +766,7 @@ class Workspace extends ChangeNotifier {
   }
 
   Map<String, dynamic> _workInProgress() => {
+    if (syncChecks.isNotEmpty) 'syncChecks': syncChecks.toList(),
     'counts': counts.toJson(),
     'drafts': drafts,
     'arrivals': arrivals,
@@ -619,6 +774,9 @@ class Workspace extends ChangeNotifier {
   };
 
   void _restoreWork(Map<String, dynamic> json) {
+    syncChecks
+      ..clear()
+      ..addAll((json['syncChecks'] as List? ?? const []).whereType<String>());
     counts = CountBatches.fromJson(json['counts'] ?? {});
     drafts
       ..clear()
@@ -638,6 +796,7 @@ class Workspace extends ChangeNotifier {
   }
 
   void _restoreNotes(Map<String, dynamic> json) {
+    dark = json['dark'] == true;
     _plans
       ..clear()
       ..addAll(Map<String, dynamic>.from(json['plans'] ?? {}));
@@ -683,6 +842,22 @@ class Workspace extends ChangeNotifier {
     productModel = json['productModel'] is String
         ? json['productModel']
         : 'auto';
+    // Use a previously verified device default only for a new account.
+    // Never replace an account's custom selection or explicit opt-out.
+    final choice =
+        preLoginModel ??
+        (!json.containsKey('ai') && !json.containsKey('productAI')
+            ? _deviceAiDefault
+            : null);
+    if (connected && choice != null) {
+      localAI = productAI = choice.isNotEmpty;
+      if (localAI) {
+        readerModel = choice == 'cpu:qwen' ? 'qwen' : choice;
+        productModel = choice;
+      } else {
+        learning.stop();
+      }
+    }
   }
 
   void commit() {
@@ -692,9 +867,12 @@ class Workspace extends ChangeNotifier {
   }
 
   Map<String, dynamic> _snapshot() => {
+    if (dark) 'dark': true,
     'branch': branch.name,
     if (!connected) ...{
       'mn': mn,
+      if (_deviceAiDefault != null && localAI && productAI)
+        'deviceAI': _deviceAiDefault,
       'book': book.toJson(),
       'locations': locations.toJson(),
       'references': refs.toJson(),
@@ -748,19 +926,23 @@ class Workspace extends ChangeNotifier {
 
 class WarehouseApp extends StatelessWidget {
   const WarehouseApp({super.key, required this.model});
+  static final _themes = <bool, ThemeData>{};
   final Workspace model;
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: model,
-    builder: (context, _) => MaterialApp(
-      key: ValueKey((model.connected, model.showLogin)),
-      title: 'Oyudent Warehouse · $demoVersion',
-      debugShowCheckedModeBanner: false,
-      theme: appTheme(),
-      localizationsDelegates: GlobalMaterialLocalizations.delegates,
-      supportedLocales: const [Locale('en'), Locale('mn')],
-      locale: Locale(model.mn ? 'mn' : 'en'),
-      home: model.showLogin ? _SignIn(model) : _Home(model),
-    ),
+    builder: (context, _) {
+      _night = model.dark;
+      return MaterialApp(
+        key: ValueKey((model.connected, model.showLogin)),
+        title: 'Oyudent Warehouse · $demoVersion',
+        debugShowCheckedModeBanner: false,
+        theme: _themes.putIfAbsent(model.dark, appTheme),
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        supportedLocales: const [Locale('en'), Locale('mn')],
+        locale: Locale(model.mn ? 'mn' : 'en'),
+        home: model.showLogin ? _SignIn(model) : _Home(model),
+      );
+    },
   );
 }

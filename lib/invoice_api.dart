@@ -5,6 +5,17 @@ class _InvoiceHttpError implements Exception {
   final int status;
 }
 
+/// One index per branch and refresh, never shared across snapshots or users.
+/// Header-only checks need neither map.
+class _InvoiceCatalog {
+  _InvoiceCatalog(this.book);
+  final StockBook book;
+  late final products = {for (final p in book.products) p.id: p};
+  late final variants = {
+    for (final v in book.variants) (v.product.id, v.id): v,
+  };
+}
+
 // Read-only adapter for the admin API used by Oyudent-Warehouse. Branch IDs
 // belong to the authenticated account; they must never be inferred from order.
 class _InvoiceApi {
@@ -38,8 +49,10 @@ class _InvoiceApi {
   final inactiveReceipts = <(String, String)>{};
   final receiptHttpErrors = <String, int>{};
   bool partial = false;
+  bool _expired = false;
 
   Future<_Row> _get(String path, Map<String, String> query) async {
+    if (_expired) throw InvoiceSignInExpired();
     final uri = Uri.parse('$root$path')
         .replace(queryParameters: query.isEmpty ? null : query);
     final request = http.Request('GET', uri)
@@ -52,7 +65,10 @@ class _InvoiceApi {
         .send(request)
         .then(http.Response.fromStream)
         .timeout(const Duration(seconds: 25));
-    if (response.statusCode == 401) throw InvoiceSignInExpired();
+    if (response.statusCode == 401) {
+      _expired = true;
+      throw InvoiceSignInExpired();
+    }
     if (response.statusCode != 200) {
       throw _InvoiceHttpError(response.statusCode);
     }
@@ -108,7 +124,21 @@ class _InvoiceApi {
         continue;
       }
       final payload = WarehouseListPage(response);
-      final raw = payload.rows;
+      // Go can encode an empty id-filtered search as a nil slice. Only
+      // this exact zero-row shape may trigger a fresh branch-wide lookup.
+      final nilSearch =
+          path == '/in-invoice/list' &&
+          filters.containsKey('id') &&
+          unpaged &&
+          response.containsKey('items') &&
+          response['items'] == null &&
+          response['total'] == 0 &&
+          !response.containsKey('errors') &&
+          !payload.more &&
+          (payload.total ?? 0) == 0 &&
+          (payload.last ?? 0) == 0 &&
+          !payload.sections.any(incompleteReceipt);
+      final raw = payload.rows ?? (nilSearch ? const <_Row>[] : null);
       if (raw == null || raw.any((row) => row is! _Row)) {
         throw const FormatException('Missing invoice result list.');
       }
@@ -196,6 +226,75 @@ class _InvoiceApi {
     }
   }
 
+  // Header IDs are invoice IDs. A detail row's own ID is a stock ID.
+  Set<String> _headerReceiptIds(_Row doc) {
+    final id = _text(doc['id']);
+    final links = receiptLinks(doc);
+    if (id.isNotEmpty) links.add(id);
+    return links;
+  }
+
+  Future<List<_Row>> _headers(
+    String branch,
+    bool outgoing,
+    String? onlyReceipt,
+  ) async {
+    // PaginateScoped supports equality, not multiple IDs. For a batch, read
+    // the header list once and enforce the requested set locally. Some older
+    // deployments reject the extra filter entirely.
+    if (!outgoing && onlyReceipt != null) {
+      try {
+        final rows = await _list(
+          '/in-invoice/list',
+          branch: branch,
+          ordered: true,
+          filters: {'id': onlyReceipt},
+        );
+        // Older servers can also return a successful, empty search. Retry
+        // with the same branch only when the target is genuinely absent.
+        // Keep incomplete, ambiguous or foreign target headers fail-closed.
+        if (incompleteReceipts.contains(branch) ||
+            rows.any((row) {
+              final ids = _headerReceiptIds(row);
+              return ids.isEmpty || ids.contains(onlyReceipt);
+            })) {
+          return rows;
+        }
+      } on _InvoiceHttpError catch (error) {
+        if (error.status != 400 && error.status != 422) rethrow;
+      }
+    }
+    return _list(
+      outgoing ? '/order/list' : '/in-invoice/list',
+      branch: branch,
+      ordered: true,
+    );
+  }
+
+  // Do not fan out a large dispatch history into hundreds of live requests.
+  // Each worker claims a new order only when its previous read has settled.
+  Future<void> _readOrders(
+    Iterable<(Branch, String)> ids,
+    Future<void> Function((Branch, String)) read,
+  ) async {
+    final queue = ids.iterator;
+    Future<void> worker() async {
+      while (!_expired && queue.moveNext()) {
+        await read(queue.current);
+      }
+    }
+
+    await Future.wait([for (int i = 0; i < 4; i++) worker()]);
+  }
+
+  Future<_Row> _order(Branch branch, String id) async {
+    final owner = _branches.entries.singleWhere((e) => e.value == branch).key;
+    final reply = await _get('/order/detail/${Uri.encodeComponent(id)}', {
+      'branch_id': owner,
+    });
+    return _map(reply['data']);
+  }
+
   static const _source =
       'source_branch_id sender_branch_id sending_branch_id from_branch_id sourceBranchId fromBranchId';
   static const _target =
@@ -209,11 +308,14 @@ class _InvoiceApi {
       if (!outgoing && !other)
         for (final key in [...receiptDocuments, 'warehouse']) _map(r[key]),
     ];
-    final keys = [if (!other) _owner, sender ? _source : _target].join(' ');
+    final keys = [
+      if (!other) _owner,
+      sender ? _source : _target,
+    ].join(' ').split(' ');
     final names = [
       if (!other) 'branch_name branchName',
       sender ? 'source_branch_name sender_branch_name from_branch_name' : 'destination_branch_name receiver_branch_name to_branch_name receiving_branch_name',
-    ].join(' ');
+    ].join(' ').split(' ');
     final nested = [
       if (!other) 'branch',
       if (sender) ...[
@@ -227,11 +329,12 @@ class _InvoiceApi {
     ];
     final ids = <String>{}, labels = <String>{};
     for (final source in sources) {
-      for (final key in keys.split(' ')) {
+      if (source.isEmpty) continue;
+      for (final key in keys) {
         final id = _text(source[key]);
         if (id.isNotEmpty) ids.add(id);
       }
-      for (final key in names.split(' ')) {
+      for (final key in names) {
         final name = _text(source[key]);
         if (name.isNotEmpty) labels.add(name);
       }
@@ -289,12 +392,17 @@ class _InvoiceApi {
 
   Future<List<WarehouseInvoice>> load({
     Map<Branch, String>? branchIds,
+    List<ConnectedBranch>? verifiedDirectory,
+    bool receiptsOnly = false,
+    Set<String>? receiptIds,
     Map<Branch, StockBook> catalogs = const {},
   }) async {
     final selected = branchIds == null
         ? null
         : Map<Branch, String>.of(branchIds);
-    _choices = connectedBranches(await _list('/branch/ref'));
+    _choices = verifiedDirectory == null
+        ? connectedBranches(await _list('/branch/ref'))
+        : List.unmodifiable(verifiedDirectory);
     for (final company in Branch.values) {
       final options = _choices.where((b) => b.branch == company).toList();
       if (options.length > 1) _multiple.add(company);
@@ -321,109 +429,133 @@ class _InvoiceApi {
     final blocked = <(Branch, String)>{};
     final linked = <(Branch, String), List<WarehouseInvoice>>{};
     final reportLines = <(Branch, String), List<_Row>>{};
+    final indexes = {
+      for (final entry in catalogs.entries)
+        entry.key: _InvoiceCatalog(entry.value),
+    };
     int loaded = 0;
-    for (final entry in _branches.entries) {
+    Future<void> loadList(MapEntry<String, Branch> entry, bool outgoing) async {
       final branch = entry.value;
       final id = entry.key;
-      for (final outgoing in [false, true]) {
-        final List<_Row> docs;
-        try {
-          docs = await _list(
-            outgoing ? '/order/list' : '/in-invoice/list',
-            branch: id,
-            ordered: true,
-          );
-          loaded++;
-        } on InvoiceSignInExpired {
-          rethrow;
-        } on Exception catch (error) {
-          partial = true;
-          if (!outgoing) {
-            incompleteReceipts.add(id);
-            if (error is _InvoiceHttpError) {
-              receiptHttpErrors[id] = error.status;
-            }
+      final List<_Row> docs;
+      try {
+        docs = await _headers(id, outgoing, receiptIds?.singleOrNull);
+        loaded++;
+      } on InvoiceSignInExpired {
+        rethrow;
+      } on Exception catch (error) {
+        partial = true;
+        if (!outgoing) {
+          incompleteReceipts.add(id);
+          if (error is _InvoiceHttpError) {
+            receiptHttpErrors[id] = error.status;
+          }
+        }
+        return;
+      }
+      final details = <String, List<_Row>>{};
+      if (!outgoing && docs.isNotEmpty && receiptIds == null) {
+        for (final row in _receiptRows(
+          await _optional('/in-invoice/stock-detail/list', branch: id),
+        )) {
+          final receipt = _receiptId(row);
+          if (receipt.isEmpty || !_lineAt(row, branch, receipt, false)) {
+            continue;
+          }
+          // The Go stock-detail view calls the stock ID "id". Normalize it
+          // here only, never on embedded invoice items or shelf movements.
+          const otherIds =
+              'stock_id stockId stockID location_id locationId locationID '
+              'movement_id movementId movementID';
+          if (row['stock'] == null &&
+              _text(row['id']).isNotEmpty &&
+              _read([row], otherIds).isEmpty) {
+            row['stock_id'] = row['id'];
+          }
+          (details[receipt] ??= []).add(row);
+        }
+      }
+      for (final doc in docs) {
+        final ids = outgoing ? null : _headerReceiptIds(doc);
+        // A server may return unrequested documents from other branches.
+        // Ignore only known, unrelated IDs. Unknown or conflicting ownership
+        // of a requested ID still prevents approval of the entire count.
+        if (ids != null &&
+            receiptIds != null &&
+            ids.isNotEmpty &&
+            !ids.any(receiptIds.contains)) {
+          continue;
+        }
+        final owner = _scope(doc, outgoing: outgoing);
+        if (owner != branch) {
+          if (owner == null || (!outgoing && receiptIds != null)) {
+            partial = true;
+            if (!outgoing) incompleteReceipts.add(id);
           }
           continue;
         }
-        final details = <String, List<_Row>>{};
-        if (!outgoing && docs.isNotEmpty) {
-          for (final row in _receiptRows(
-            await _optional('/in-invoice/stock-detail/list', branch: id),
-          )) {
-            final receipt = _receiptId(row);
-            if (receipt.isEmpty || !_lineAt(row, branch, receipt, false)) {
-              continue;
-            }
-            (details[receipt] ??= []).add(row);
-          }
+        final key = outgoing
+            ? _read([doc], 'id order_id orderId out_invoice_id outInvoiceId')
+            : ids!.singleOrNull ?? '';
+        if (key.isEmpty) {
+          partial = true;
+          if (!outgoing) incompleteReceipts.add(id);
+          continue;
         }
-        for (final doc in docs) {
-          final owner = _scope(doc, outgoing: outgoing);
-          if (owner != branch) {
-            if (owner == null) {
-              partial = true;
-              if (!outgoing) incompleteReceipts.add(id);
-            }
-            continue;
-          }
-          final directKey = _read(
-            [doc],
-            outgoing ? 'id order_id orderId out_invoice_id outInvoiceId' : 'id in_invoice_id inInvoiceId inInvoiceID invoice_id invoiceId invoiceID',
-          );
-          final key = outgoing || directKey.isNotEmpty
-              ? directKey
-              : _receiptId(doc);
-          if (key.isEmpty ||
-              (!outgoing && receiptLinks(doc).any((link) => link != key))) {
-            partial = true;
-            if (!outgoing) incompleteReceipts.add(id);
-            continue;
-          }
-          if (_inactive(doc) || (!outgoing && _state(doc) == 'RETURNED')) {
-            if (outgoing) blocked.add((branch, key));
-            if (!outgoing) inactiveReceipts.add((id, key));
-            continue;
-          }
-          if (outgoing) {
-            orders[(branch, key)] = doc;
-            continue;
-          }
-          final sender = _scope(doc, outgoing: false, other: true);
-          final originId = _read(
-            [doc],
-            'source_order_id out_order_id sourceOrderId outOrderId order_id orderId out_invoice_id outInvoiceId',
-          );
-          final rows =
-              details[key] ??
-              _receiptRows(_embedded(doc))
-                  .where((r) => _lineAt(r, branch, key, false))
-                  .toList();
-          final receipt = _invoice(
-            doc,
-            key,
-            rows,
-            branch,
-            sender == branch ? null : sender,
-            false,
-            catalog: catalogs[branch],
-            branchId: id,
-          );
-          if (receipts.containsKey((branch, key))) {
-            partial = true;
-            incompleteReceipts.add(id);
-          }
-          receipts[(branch, key)] = receipt;
-          if (originId.isNotEmpty && sender != null && sender != branch) {
-            (linked[(sender, originId)] ??= []).add(receipt);
-          }
+        if (_inactive(doc) || (!outgoing && _state(doc) == 'RETURNED')) {
+          if (outgoing) blocked.add((branch, key));
+          if (!outgoing) inactiveReceipts.add((id, key));
+          continue;
+        }
+        if (outgoing) {
+          orders[(branch, key)] = doc;
+          continue;
+        }
+        final sender = _scope(doc, outgoing: false, other: true);
+        final originId = _read(
+          [doc],
+          'source_order_id out_order_id sourceOrderId outOrderId order_id orderId out_invoice_id outInvoiceId',
+        );
+        final rows =
+            details[key] ??
+            _receiptRows(_embedded(doc))
+                .where((r) => _lineAt(r, branch, key, false))
+                .toList();
+        final receipt = _invoice(
+          doc,
+          key,
+          rows,
+          branch,
+          sender == branch ? null : sender,
+          false,
+          catalog: indexes[branch],
+          branchId: id,
+        );
+        if (receipts.containsKey((branch, key))) {
+          partial = true;
+          incompleteReceipts.add(id);
+        }
+        receipts[(branch, key)] = receipt;
+        if (originId.isNotEmpty && sender != null && sender != branch) {
+          (linked[(sender, originId)] ??= []).add(receipt);
         }
       }
     }
+
+    // Two authorized branches, two independent header lists per branch.
+    // A receipt detail request only follows a successful non-empty list.
+    await Future.wait([
+      for (final entry in _branches.entries) ...[
+        loadList(entry, false),
+        if (!receiptsOnly) loadList(entry, true),
+      ],
+    ]);
     if (loaded == 0) {
       throw const FormatException('No invoice list could be loaded.');
     }
 
+    if (receiptsOnly) return receipts.values.toList();
+    final recovered = <(Branch, String)>{};
     if (_branches.length == 2) {
       String name(Branch branch) =>
           _choices.singleWhere((b) => _branches[b.id] == branch).name;
@@ -434,7 +566,7 @@ class _InvoiceApi {
           'entity_b_name': name(Branch.oyudent),
         },
       );
-      final recovered = <(Branch, String)>{};
+      final lineIds = <(Branch, String, String)>{};
       for (final r in report) {
         final from = _scope(r, outgoing: true);
         final to =
@@ -451,36 +583,8 @@ class _InvoiceApi {
         // Resolve only via the original order, never by guessing the other branch.
         if (to == null &&
             r.containsKey('direction_label') &&
-            _read([r], _target).isEmpty &&
-            recovered.add((from, id))) {
-          try {
-            final owner = _branches.entries
-                .singleWhere((e) => e.value == from)
-                .key;
-            final reply = await _get(
-              '/order/detail/${Uri.encodeComponent(id)}',
-              {'branch_id': owner},
-            );
-            final detail = _map(reply['data']);
-            if (_text(detail['id']) == id &&
-                _scope(detail, outgoing: true) == from &&
-                _inactive(detail)) {
-              blocked.add((from, id));
-              continue;
-            }
-            if (_text(detail['id']) == id &&
-                _scope(detail, outgoing: true) == from &&
-                !_inactive(detail) &&
-                _site(_text(detail['company_name']), strict: true) != null) {
-              orders[(from, id)] = detail;
-            } else {
-              partial = true;
-            }
-          } on InvoiceSignInExpired {
-            rethrow;
-          } on Exception {
-            partial = true;
-          }
+            _read([r], _target).isEmpty) {
+          recovered.add((from, id));
         }
         if (to == null || from == to) continue;
         final key = (from, id);
@@ -493,31 +597,53 @@ class _InvoiceApi {
         final rows = _embedded(r);
         final saved = reportLines[key] ??= [];
         for (final line in rows.isEmpty ? [r] : rows) {
-          final lineId = _read([
+          var lineId = _read([
             line,
           ], 'order_item_id orderItemId source_order_item_id line_id');
-          if (lineId.isNotEmpty &&
-              saved.any(
-                (old) =>
-                    _read(
-                      [old],
-                      'order_item_id orderItemId source_order_item_id line_id',
-                    ) ==
-                    lineId,
-              )) {
+          // Go's InternalTransferListItem exposes the item as id and the
+          // invoice separately as order_id. Legacy rows may repeat the
+          // order's own ID, which must not collapse distinct lines.
+          if (lineId.isEmpty && _text(line['order_id']) == id) {
+            final item = _text(line['id']);
+            if (item != id) lineId = item;
+          }
+          if (lineId.isNotEmpty && !lineIds.add((from, id, lineId))) {
             continue;
           }
           saved.add(line);
         }
       }
+      await _readOrders(recovered, (key) async {
+        if (blocked.contains(key)) return;
+        final (from, id) = key;
+        try {
+          final detail = await _order(from, id);
+          if (_text(detail['id']) != id ||
+              _scope(detail, outgoing: true) != from) {
+            partial = true;
+            blocked.add(key);
+          } else if (_inactive(detail)) {
+            blocked.add(key);
+          } else if (_site(_text(detail['company_name']), strict: true) !=
+              null) {
+            orders[key] = detail;
+          } else {
+            partial = true;
+          }
+        } on InvoiceSignInExpired {
+          rethrow;
+        } on Exception {
+          partial = true;
+        }
+      });
     }
 
-    final transfers = <WarehouseInvoice>[];
+    final targets = <(Branch, String), Branch>{};
     for (final entry in orders.entries) {
       final key = entry.key;
       if (blocked.contains(key)) continue;
-      final (from, id) = key;
-      var doc = entry.value;
+      final from = key.$1;
+      final doc = entry.value;
       final buyer = _read([doc], 'company_name companyName');
       final company = _site(
         buyer.isEmpty ? _read([_map(doc['company'])], 'name') : buyer,
@@ -544,25 +670,31 @@ class _InvoiceApi {
       if (_read([doc], _target).isNotEmpty && explicit == null) continue;
       if (_scope(doc, outgoing: true) != from) continue;
       if (buyer.isNotEmpty && company == null && explicit == null) continue;
+      targets[key] = target;
+    }
+    // The Go transfer report omits expiry. Resolve original orders in a
+    // bounded pool and retain list order regardless of response latency.
+    final transfers = <(Branch, String), WarehouseInvoice>{};
+    await _readOrders(targets.keys, (key) async {
+      final (from, id) = key;
+      final target = targets[key]!;
+      var doc = orders[key]!;
       List<_Row> lines = _embedded(doc);
-      if (lines.isEmpty && id != '.' && id != '..') {
+      if (lines.isEmpty &&
+          !recovered.contains(key) &&
+          id != '.' &&
+          id != '..') {
         try {
-          final ownerId = _branches.entries
-              .singleWhere((e) => e.value == from)
-              .key;
-          final reply = await _get('/order/detail/${Uri.encodeComponent(id)}', {
-            'branch_id': ownerId,
-          });
-          final detail = _map(reply['data']);
+          final detail = await _order(from, id);
           final detailId = _read([detail], 'id order_id orderId');
           final merged = {...doc, ...detail};
-          if (_inactive(merged)) continue;
+          if (_inactive(merged)) return;
           if (detailId.isNotEmpty && detailId != id ||
               _scope(merged, outgoing: true) != from ||
               _read([merged], _target).isNotEmpty &&
                   _scope(merged, outgoing: true, other: true) != target) {
             partial = true;
-            continue;
+            return;
           }
           doc = merged;
           lines = _embedded(doc);
@@ -574,7 +706,7 @@ class _InvoiceApi {
       }
       if (lines.isEmpty) lines = reportLines[key] ?? [];
       lines = lines.where((r) => _lineAt(r, from, id, true)).toList();
-      final invoice = _invoice(
+      transfers[key] = _invoice(
         doc,
         id,
         lines,
@@ -582,12 +714,17 @@ class _InvoiceApi {
         from,
         true,
         branchId: _branches.entries.singleWhere((e) => e.value == from).key,
-        catalog: catalogs[from],
-        fallback: [for (final receipt in matches) ...receipt.lines],
+        catalog: indexes[from],
+        fallback: [
+          for (final receipt in linked[key] ?? const <WarehouseInvoice>[])
+            ...receipt.lines,
+        ],
       );
-      transfers.add(invoice);
-    }
-    return [...receipts.values, ...transfers];
+    });
+    return [
+      ...receipts.values,
+      for (final key in targets.keys) ?transfers[key],
+    ];
   }
 }
 
@@ -606,8 +743,10 @@ String _text(Object? raw) {
 }
 
 String _read(List<_Row> maps, String keys) {
+  late final fields = keys.split(' ');
   for (final map in maps) {
-    for (final field in keys.split(' ')) {
+    if (map.isEmpty) continue;
+    for (final field in fields) {
       final text = _text(map[field]);
       if (text.isNotEmpty) return text;
     }
@@ -627,6 +766,7 @@ Branch? _site(String name, {bool strict = false}) {
   final c = words.any(
     const {
       'centech',
+      'sentech',
       'сэнтех',
       'сентех',
       'сентеч',
@@ -649,6 +789,7 @@ List<_Row> _embedded(_Row doc) {
     doc,
     for (final key in [...receiptDocuments, 'order']) _map(doc[key]),
   ]) {
+    if (source.isEmpty) continue;
     for (final key in _groups) {
       final list = _unwrap(source[key]);
       if (list is List && list.isNotEmpty) {
@@ -776,7 +917,7 @@ WarehouseInvoice _invoice(
   List<InvoiceLine> fallback = const [],
   String branchId = '',
   WarehouseInvoice? previous,
-  StockBook? catalog,
+  _InvoiceCatalog? catalog,
 }) {
   final printed = outgoing
       ? 'out_invoice_number outInvoiceNumber order_invoice_number out_invoice_no'
@@ -821,16 +962,6 @@ WarehouseInvoice _invoice(
       : DateTime.tryParse(_read([doc], 'created_at createdAt'))?.toLocal();
   final localCurrency = (previous?._mnt ?? true) && _mntCurrency(doc);
   final lines = <InvoiceLine>[];
-  final products = <String, Product>{};
-  final variants = <(String, String), Variant>{};
-  if (catalog != null) {
-    for (final product in catalog.products) {
-      products[product.id] = product;
-    }
-    for (final spec in catalog.variants) {
-      variants[(spec.product.id, spec.id)] = spec;
-    }
-  }
   var skipped = false;
   for (final r in rows) {
     final line = _parseLine(
@@ -839,8 +970,8 @@ WarehouseInvoice _invoice(
       localCurrency,
       internal: internal,
       detail: previous != null,
-      products: products,
-      variants: variants,
+      products: catalog?.products ?? const {},
+      variants: catalog?.variants ?? const {},
     );
     if (line == null) {
       if (previous != null) throw const FormatException('Invalid receipt row.');
@@ -865,21 +996,55 @@ WarehouseInvoice _invoice(
     'manufacturer_name manufacturerName brand_name brandName supplier_name supplierName company_name companyName',
   );
   final brands = lines.map((l) => l.brand).where((s) => s.isNotEmpty).toSet();
+  const orderIds =
+      'source_order_id sourceOrderId out_order_id outOrderId order_id orderId out_invoice_id outInvoiceId';
+  final origin = !outgoing && number.startsWith('TR-')
+      ? number.substring(3)
+      : '';
+  final generated = origin.isNotEmpty && transferReceiptId(origin) == id;
+  final verifiedLink =
+      generated &&
+      (previous?.generatedTransferReceipt ?? true) &&
+      headings.length <= 1 &&
+      headers.every(
+        (row) =>
+            !incompleteReceipt(row) &&
+            _idsMatch(row, orderIds, origin) &&
+            _idsMatch(_map(row['order']), 'id', origin),
+      );
   final sourceLinked =
       !outgoing &&
       ((previous?._sourceLinked ?? false) ||
+          generated ||
           _read(
             headers,
-            'source_order_id sourceOrderId out_order_id outOrderId order_id orderId out_invoice_id outInvoiceId source_branch_id sourceBranchId from_branch_id fromBranchId',
+            '$orderIds source_branch_id sourceBranchId from_branch_id fromBranchId',
           ).isNotEmpty ||
           _text(_map(doc['order'])['id']).isNotEmpty);
+  // One product may have several lots, so the header count is a lower
+  // bound, not necessarily the exact number of stock rows.
+  final minimumLines =
+      previous?._minimumLines ??
+      int.tryParse(_read([doc], 'product_line_count productLineCount'));
+  final incomplete =
+      (date == null && !internal) ||
+      lines.isEmpty ||
+      (!outgoing && lines.length < (minimumLines ?? 0)) ||
+      fallbackUsed ||
+      skipped ||
+      lines.any((l) => l.partial);
   return WarehouseInvoice(
     id: 'api-${outgoing ? 'order' : 'receipt'}-${(outgoing ? from! : to).name}-$id',
     remoteId: id,
+    minimumLines: minimumLines,
     branchId: branchId,
     detailsLoaded: previous != null,
     inferredDate: day.isEmpty && (previous?._inferredDate ?? true),
     sourceLinked: sourceLinked,
+    generatedTransferReceipt: verifiedLink,
+    selectedTransferLots:
+        outgoing && rows.any((row) => TransferLot.marked(row['note'])),
+    transferLotsSupported: outgoing && doc['transfer_lots_supported'] == true,
     mnt: localCurrency,
     number: number,
     supplier: outgoing
@@ -898,13 +1063,13 @@ WarehouseInvoice _invoice(
     lines: lines,
     remote: true,
     total: total,
-    partial:
-        number.isEmpty ||
-        date == null ||
-        lines.isEmpty ||
-        fallbackUsed ||
-        skipped ||
-        lines.any((l) => l.partial),
+    partial: number.isEmpty || incomplete,
+    missingNumberOnly:
+        previous != null &&
+        !outgoing &&
+        number.isEmpty &&
+        !incomplete &&
+        rows.length == lines.length,
     showIncoming: !outgoing,
     showTransfer: outgoing,
   );
@@ -959,9 +1124,10 @@ InvoiceLine? _parseLine(
   }
 
   String identity(List<_Row> rows, String keys, Iterable<_Row> nested) {
+    final fields = keys.split(' ');
     final ids = {
       for (final row in rows)
-        for (final key in keys.split(' ')) _text(row[key]),
+        for (final key in fields) _text(row[key]),
       for (final row in nested) _text(row['id']),
     }..remove('');
     if (ids.length > 1 && detail) {
@@ -1067,6 +1233,7 @@ InvoiceLine? _parseLine(
     spec?.label ?? '',
   ]);
   final note = _text(r['note']);
+  final selectedLot = outgoing ? TransferLot.parse(note) : null;
   final lot = RegExp(r'\[Падааны лот: ([^\r\n\]]+)\]').firstMatch(note)?[1];
   final expiry =
       (outgoing
@@ -1078,7 +1245,7 @@ InvoiceLine? _parseLine(
         records,
         'expiration_date expirationDate expiry_date expiryDate expiry',
       );
-  final date = _day(expiry);
+  final date = _day(selectedLot?.expiry ?? expiry);
   final flag =
       r['include_in_stock_report'] ??
       r['includeInStockReport'] ??
@@ -1123,6 +1290,7 @@ InvoiceLine? _parseLine(
       product?.code ?? '',
     ]),
     lot:
+        selectedLot?.batch ??
         (outgoing ? lot : null) ??
         _read(
           records,
@@ -1142,7 +1310,11 @@ InvoiceLine? _parseLine(
     priceUnavailable: price == null,
     total: gross ?? (cost == null || q == null ? null : (cost * q).round()),
     partial: internal
-        ? current?.isFinite != true
+        ? current?.isFinite != true ||
+              (expiry.isNotEmpty &&
+                  date == null &&
+                  !expiry.startsWith('0001-') &&
+                  !expiry.startsWith('0000-'))
         : price == null ||
               q == null ||
               (!outgoing &&

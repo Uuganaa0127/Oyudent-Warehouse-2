@@ -56,7 +56,7 @@ class _LoadingBranch extends StatelessWidget {
                       choice.id,
                       style: txt(12, FontWeight.w400, muted),
                     ),
-                    trailing: const Icon(
+                    trailing: Icon(
                       Icons.chevron_right_rounded,
                       color: indigo,
                     ),
@@ -65,7 +65,7 @@ class _LoadingBranch extends StatelessWidget {
               ] else if (w.onlineBusy)
                 const LinearProgressIndicator()
               else
-                const Icon(Icons.cloud_off_outlined, size: 30, color: muted),
+                Icon(Icons.cloud_off_outlined, size: 30, color: muted),
               gap(16),
               Text(
                 w.onlineBusy

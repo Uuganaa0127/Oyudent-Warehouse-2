@@ -8,64 +8,65 @@ class _AiSetupPanel extends StatelessWidget {
   final VoidCallback? changed;
 
   @override
-  Widget build(BuildContext context) {
-    final t = w.t;
-    return ListenableBuilder(
-      listenable: w,
-      builder: (context, _) {
-        final engine = w.engine;
-        final mode = engine?.cpu == true ? 'CPU' : 'NVIDIA CUDA';
-        final ready = engine != null &&
-            w.readerActive && w.productAI &&
-            w.productModel == engine.model && w.readerModel == 'qwen';
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            gap(10),
-            Text(
-              ready
-                  ? t('Local AI enabled · $mode', 'Дотоод AI асаалттай · $mode')
-                  : t(
-                      'Set up invoice reading and product translation. First download 3–4 GB from Qwen and llama.cpp. No Python needed.',
-                      'Падаан унших, бараа орчуулах AI. Эхний удаа Qwen болон llama.cpp-аас 3–4 ГБ татна. Python шаардлагагүй.',
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: w,
+    builder: (context, _) {
+      final info = w.deviceAI;
+      final t = w.t;
+      // The CPU installer only supports Qwen. Keep it an explicit choice on
+      // PCs without a supported GPU, separate from the automatic GPU flow.
+      final offerCpu =
+          info != null &&
+          info.windows &&
+          !info.eligible &&
+          w.engine == null &&
+          !w.checking;
+      return Padding(
+        padding: const EdgeInsets.only(top: 10),
+        child: offerCpu
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    t(
+                      'Optional CPU setup · Qwen3-VL 4B for invoices and translations. Slower than GPU.',
+                      'CPU дээр Qwen3-VL 4B суулгаж падаан уншуулах, орчуулах боломжтой. GPU-ээс удаан.',
                     ),
-              style: txt(12, FontWeight.w500, ready ? teal : muted),
-            ),
-            gap(6),
-            OutlinedButton.icon(
-              key: const ValueKey('qwen-setup'),
-              onPressed: disabled || w.checking
-                  ? null
-                  : () async {
-                      final ok = await showDialog<bool>(
-                        context: context,
-                        barrierDismissible: false,
-                        builder: (_) => _AiInstallDialog(w),
-                      );
-                      if (context.mounted && ok == true) changed?.call();
-                    },
-              icon: Icon(
-                ready ? Icons.refresh_rounded : Icons.download_outlined,
-                size: 18,
-              ),
-              label: Text(
-                w.checking
-                    ? t('Checking PC…', 'Компьютер шалгаж байна…')
-                    : ready
-                    ? t('Check or repair AI', 'AI шалгах, засах')
-                    : t('Install and enable AI', 'AI суулгаж асаах'),
-              ),
-            ),
-          ],
-        );
-      },
-    );
-  }
+                    style: txt(12, FontWeight.w500, muted),
+                  ),
+                  gap(6),
+                  OutlinedButton.icon(
+                    key: const ValueKey('local-ai-cpu'),
+                    onPressed: disabled
+                        ? null
+                        : () async {
+                            final ok = await showDialog<bool>(
+                              context: context,
+                              barrierDismissible: false,
+                              builder: (_) => _AiInstallDialog(w),
+                            );
+                            if (context.mounted && ok == true) changed?.call();
+                          },
+                    icon: const Icon(Icons.download_rounded, size: 18),
+                    label: Text(
+                      t(
+                        'Install Qwen on CPU · up to 2.8 GiB',
+                        'CPU дээр Qwen суулгах · 2.8 GiB хүртэл',
+                      ),
+                    ),
+                  ),
+                ],
+              )
+            : _LocalAIAction(w, disabled: disabled, changed: changed),
+      );
+    },
+  );
 }
 
 class _AiInstallDialog extends StatefulWidget {
-  const _AiInstallDialog(this.w);
+  const _AiInstallDialog(this.w, {this.existing});
   final Workspace w;
+  final LocalRuntime? existing;
   @override
   State<_AiInstallDialog> createState() => _AiInstallDialogState();
 }
@@ -79,7 +80,14 @@ class _AiInstallDialogState extends State<_AiInstallDialog> {
   @override
   void initState() {
     super.initState();
-    unawaited(run());
+    if (widget.existing != null && (widget.w.localAI || widget.w.productAI)) {
+      step = t(
+        'Qwen3-VL 4B is installed. Check and enable it for both tools without downloading files.',
+        'Qwen3-VL 4B суулгасан байна. Файл татахгүйгээр шалгаж, хоёр хэрэгсэлд идэвхжүүлнэ.',
+      );
+    } else {
+      unawaited(run());
+    }
   }
 
   @override
@@ -92,19 +100,18 @@ class _AiInstallDialogState extends State<_AiInstallDialog> {
     if (!mounted || cancelling) return;
     final file = name.startsWith('mmproj')
         ? t('Vision projector', 'Зураг таних хэсэг')
-        : name.endsWith('.gguf') ? 'Qwen3-VL 4B' : name;
+        : name.endsWith('.gguf')
+        ? 'Qwen3-VL 4B'
+        : name;
     setState(() {
       step = switch (name) {
         'unpack' => t('Installing the runtime…', 'AI програм суулгаж байна…'),
-        'fallback' => t(
-          'GPU test failed. Trying CPU…',
-          'GPU шалгалт амжилтгүй. CPU туршиж байна…',
-        ),
         'test-cpu' => t('Testing on CPU…', 'CPU дээр туршиж байна…'),
         'test-gpu' => t('Testing NVIDIA CUDA…', 'NVIDIA CUDA шалгаж байна…'),
-        _ => bytes == 0
-            ? t('Checking $file…', '$file шалгаж байна…')
-            : '$file · ${bytes ~/ 1000000} MB',
+        _ =>
+          bytes == 0
+              ? t('Checking $file…', '$file шалгаж байна…')
+              : '$file · ${bytes ~/ 1000000} MB',
       };
     });
   }
@@ -119,15 +126,12 @@ class _AiInstallDialogState extends State<_AiInstallDialog> {
       step = t('Checking this PC…', 'Компьютер шалгаж байна…');
     });
     try {
-      final hardware = await checkHardware();
-      if (!mounted) return;
-      final runtime = await setup.install(
-        preferGpu: hardware.reader,
-        progress: progress,
-      );
+      final existing = widget.existing;
+      final runtime = existing == null
+          ? await setup.install(preferGpu: false, progress: progress)
+          : await setup.verify(existing, progress);
       if (!mounted) return;
       if (w._generation != profile) throw const FormatException('profile');
-      w.hardware = hardware;
       w.enableLocalAi(runtime);
       done = true;
       final mode = runtime.cpu ? 'CPU' : 'NVIDIA CUDA';
@@ -178,15 +182,18 @@ class _AiInstallDialogState extends State<_AiInstallDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(error.isEmpty ? step : error),
+            Text(
+              error.isEmpty ? step : error,
+              style: error.isEmpty ? null : txt(13, FontWeight.w600, red),
+            ),
             if (job != null) ...[
               gap(14),
               const LinearProgressIndicator(),
               gap(12),
               Text(
                 t(
-                  'Keep Warehouse open. The test uses a sample image on this PC. If CUDA is unavailable, Warehouse tries the CPU.',
-                  'Програмыг нээлттэй байлгана уу. Энэ компьютер дээр жишээ зургаар шалгана. CUDA ажиллахгүй бол CPU ашиглана.',
+                  'Keep Warehouse open. The test uses a sample image on this PC.',
+                  'Програмыг нээлттэй байлгана уу. Энэ компьютер дээр жишээ зургаар шалгана.',
                 ),
                 style: txt(12, FontWeight.w400, muted),
               ),
@@ -209,6 +216,14 @@ class _AiInstallDialogState extends State<_AiInstallDialog> {
             child: Text(t('Cancel', 'Цуцлах')),
           )
         else ...[
+          if (widget.w.localAI || widget.w.productAI)
+            TextButton(
+              onPressed: () {
+                widget.w.disableDeviceAI();
+                Navigator.pop(context, true);
+              },
+              child: Text(t('Turn off AI', 'AI унтраах')),
+            ),
           TextButton(
             onPressed: () => Navigator.pop(context, done),
             child: Text(t('Close', 'Хаах')),
@@ -216,7 +231,11 @@ class _AiInstallDialogState extends State<_AiInstallDialog> {
           if (!done)
             FilledButton(
               onPressed: run,
-              child: Text(t('Retry', 'Дахин оролдох')),
+              child: Text(
+                error.isEmpty
+                    ? t('Check and enable', 'Шалгаж идэвхжүүлэх')
+                    : t('Retry', 'Дахин оролдох'),
+              ),
             ),
         ],
       ],

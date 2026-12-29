@@ -1,6 +1,7 @@
 import 'stock.dart';
 import 'money.dart';
 import 'invoices.dart';
+import 'invoice_pricing.dart';
 
 String _key(String text) =>
     text.toUpperCase().replaceAll(RegExp(r'[\s\-_./]'), '');
@@ -21,7 +22,8 @@ DateTime? expiryDay(String text) {
 // Only split it when the final four fields and leading code are unambiguous.
 List<String>? _ocrFields(String input) {
   final m = RegExp(
-    r'^([A-Za-z0-9][A-Za-z0-9._/-]*)\s+(.+?)\s+(\d+)\s+([A-Za-z0-9._/-]+)\s+(\d{4}[-./]\d{1,2}[-./]\d{1,2})\s+(?:(?:[Mm][Nn][Tt]|₮)\s*)?([\d,]+)(?:\s*(?:[Mm][Nn][Tt]|₮))?$',
+    r'^([A-Za-z0-9][A-Za-z0-9._/-]*)\s+(.+?)\s+(\d+)\s+([A-Za-z0-9._/-]+)\s+(\d{4}[-./]\d{1,2}[-./]\d{1,2})\s+((?:[A-Z]{3}\s*|[€₮£₩¥$])?[\d,]+(?:\.\d+)?(?:\s*(?:[A-Z]{3}|₮))?)$',
+    caseSensitive: false,
   ).firstMatch(input.trim());
   if (m == null || !RegExp(r'\d').hasMatch(m[1]!)) return null;
   return [for (var i = 1; i <= 6; i++) m[i]!];
@@ -112,6 +114,8 @@ void _suggest(
 }
 
 class ReceiptRow {
+  // Frozen at import so later manual corrections can be scored honestly.
+  String? suggestedRef;
   String printedRef = '', description = '', conflict = '';
   Product? parent;
   bool ambiguous = false, confirmed = false;
@@ -142,14 +146,36 @@ class ReceiptRow {
   }
 
   String source = '',
+      invoicePrice = '',
       ref = '',
       quantity = '',
       price = '',
-      salePrice = '',
       minimum = '',
       lot = '',
       expiry = '',
       shelf = 'R-01';
+
+  // Whole-MNT VAT conversion is not reversible. A typed gross is valid
+  // only for the matching net and must not survive a later net edit.
+  String _salePrice = '';
+  int? _saleGross;
+  String get salePrice => _salePrice;
+  set salePrice(String value) {
+    _salePrice = value;
+    _saleGross = null;
+  }
+
+  int? get saleGross => _saleGross;
+  set saleGross(int? value) {
+    _saleGross =
+        value != null &&
+            value >= 0 &&
+            value <= withVat(StockBook.maxPrice) &&
+            withoutVat(value) == int.tryParse(_salePrice)
+        ? value
+        : null;
+  }
+
   int get amount => (int.tryParse(quantity) ?? 0) * (int.tryParse(price) ?? 0);
   void select(
     Variant v,
@@ -176,6 +202,13 @@ class ReceiptRow {
 }
 
 class ReceiptDraft {
+  InvoicePricing pricing = InvoicePricing();
+  InvoiceQuote? quote() => pricing.enabled
+      ? pricing.calculate([
+          for (final row in rows)
+            (quantity: row.quantity, price: row.invoicePrice),
+        ])
+      : null;
   String number = '', supplier = '', manufacturer = '';
   final List<ReceiptRow> rows = [];
   int get total => rows.fold<int>(0, (sum, row) => sum + row.amount);
@@ -214,16 +247,10 @@ class ReceiptDraft {
       caseSensitive: false,
       multiLine: true,
     );
-    final foreign = currency
-        .allMatches('$text\n$raw')
-        .any(
-          (m) => !const {
-            'MNT',
-            '₮',
-            'ТӨГРӨГ',
-            '496',
-          }.contains(m[1]!.toUpperCase()),
-        );
+    final currencies = {
+      for (final match in currency.allMatches('$text\n$raw'))
+        invoiceCurrency(match[1]!),
+    };
     for (final input in text.split('\n')) {
       final line = input.trim();
       if (line.isEmpty || currency.hasMatch(line)) continue;
@@ -275,6 +302,9 @@ class ReceiptDraft {
         if (cells.length > 4) row.expiry = cells[4];
         if (cells.length > 5) {
           row.price = mntInput(cells[5]);
+          final declared = priceCurrency(cells[5]);
+          if (declared.isNotEmpty) currencies.add(declared);
+          row.invoicePrice = invoiceAmount(cells[5]);
         }
       } else {
         row.quantity =
@@ -296,11 +326,17 @@ class ReceiptDraft {
       rows.add(row);
     }
     if (raw.trim().isNotEmpty && raw.trim() != text.trim()) {
-      _compareOcr(raw, book, branch);
+      _compareOcr(raw, book, branch, currencies);
     }
-    if (foreign) {
+    if (currencies.isNotEmpty) {
+      pricing.currency = currencies.singleOrNull ?? '';
+    }
+    if (pricing.currency != 'MNT') {
       for (final row in rows) {
         row.price = '';
+        if (currencies.length > 1) {
+          row.conflict = 'Currency · ${currencies.join(' / ')}';
+        }
       }
     }
   }
@@ -308,7 +344,12 @@ class ReceiptDraft {
 
   // Compare independently transcribed lines by unique printed identity. Never
   // add a second stock line for a disagreement between two readings.
-  void _compareOcr(String raw, StockBook book, Branch branch) {
+  void _compareOcr(
+    String raw,
+    StockBook book,
+    Branch branch,
+    Set<String> currencies,
+  ) {
     final printed = raw
         .split('\n')
         .map(_ocrFields)
@@ -317,6 +358,8 @@ class ReceiptDraft {
     if (printed.isEmpty) return;
     final used = <ReceiptRow>{};
     for (final cells in printed) {
+      final declared = priceCurrency(cells[5]);
+      if (declared.isNotEmpty) currencies.add(declared);
       final ref = _key(cells.first);
       final found = rows
           .where((r) => !used.contains(r) && _key(r.printedRef) == ref)
@@ -327,7 +370,7 @@ class ReceiptDraft {
                 !used.contains(r) &&
                 r.lot == cells[3] &&
                 r.expiry == cells[4] &&
-                r.price == cells[5].replaceAll(',', ''),
+                r.invoicePrice == invoiceAmount(cells[5]),
           )
           .toList();
       final model = found.length == 1
@@ -360,7 +403,7 @@ class ReceiptDraft {
       used.add(model);
       if (_key(model.printedRef) != ref ||
           model.quantity != literal.quantity ||
-          model.price != literal.price ||
+          model.invoicePrice != literal.invoicePrice ||
           model.lot != literal.lot ||
           model.expiry != literal.expiry) {
         final index = rows.indexOf(model);
@@ -418,10 +461,15 @@ class ReceiptDraft {
     );
     final specs = {...matching, for (final item in batch) item.spec};
     if (specs.isEmpty) throw ArgumentError('missing');
-    if (specs.length != 1 || matching.isNotEmpty && batch.isNotEmpty) {
+    if (specs.length != 1) throw ArgumentError('ambiguous');
+    final spec = specs.single;
+    // A printed lot can also be this variant's barcode. A matching REF
+    // alone could still mean either the whole variant or a specific lot.
+    if (batch.isNotEmpty &&
+        spec.ref.toUpperCase() == code &&
+        spec.barcode.toUpperCase() != code) {
       throw ArgumentError('ambiguous');
     }
-    final spec = specs.single;
     final lot = batch.firstOrNull?.lot ?? '';
     if (target != null) {
       if (!rows.contains(target)) throw ArgumentError('missing');
@@ -523,6 +571,7 @@ class ReceiptDraft {
     Branch branch, {
     Iterable<String> reserved = const [],
     DateTime? invoiceDate,
+    bool requireSalePrice = false,
   }) {
     final party = supplierFor(stock);
     if (number.trim().isEmpty || party.isEmpty || rows.isEmpty) {
@@ -531,11 +580,19 @@ class ReceiptDraft {
     final draft = StockBook.fromJson(stock.toJson());
     final ids = <String>[];
     final prices = <String, int>{};
-    final sales = <String, int>{};
+    final totals = <String, int>{};
+    final keepVariantPrice = <String>{};
+    final sales = <(String, String), ({int net, int gross})>{};
+    final movementLots = <String, (String, String)>{};
+    final needsPrice = <(String, String), int>{};
+    final calculated = quote();
     final lotCodes = lotsFor(stock, reserved: reserved);
     for (final (n, r) in rows.indexed) {
       final variant = draft.variants.where((v) => v.ref == r.ref).singleOrNull;
-      final qty = int.tryParse(r.quantity), cost = int.tryParse(r.price);
+      final qty = int.tryParse(r.quantity);
+      final cost =
+          calculated?.lines[n].unit ??
+          (r.price.isEmpty && r.source.isEmpty ? 0 : int.tryParse(r.price));
       final expiry = expiryDay(r.expiry);
       final min = int.tryParse(
         r.minimum.trim().isEmpty ? '0' : r.minimum.trim(),
@@ -556,16 +613,18 @@ class ReceiptDraft {
           (r.expiry.trim().isNotEmpty && expiry == null)) {
         throw ArgumentError('row-${n + 1}');
       }
-      if (r.salePrice.trim().isNotEmpty) {
+      final saleKey = (variant.id, code.toUpperCase());
+      if (calculated != null || r.salePrice.trim().isNotEmpty) {
         final sale = int.tryParse(r.salePrice);
-        if (sale == null ||
-            sale < 0 ||
-            sale > StockBook.maxPrice ||
-            (sales.containsKey(variant.id) && sales[variant.id] != sale)) {
+        if (sale == null || sale < 0 || sale > StockBook.maxPrice) {
           throw ArgumentError('sale-${n + 1}');
         }
-        sales[variant.id] = sale;
-        draft.setSalePrice(variant, sale);
+        final salePair = (net: sale, gross: r.saleGross ?? withVat(sale));
+        if (sales.putIfAbsent(saleKey, () => salePair) != salePair) {
+          throw ArgumentError('sale-${n + 1}');
+        }
+      } else {
+        keepVariantPrice.add(variant.id);
       }
       final lots = draft.items.where(
         (i) =>
@@ -587,10 +646,22 @@ class ReceiptDraft {
             shelf: r.shelf,
             lot: code,
             price: cost,
+            lotSaleNet: sales[saleKey]?.net,
             minimum: min,
             expiry: expiry ?? lots.firstOrNull?.expiry,
           );
       if (existing != null && r.minimum.isNotEmpty) draft.setMinimum(row, min);
+      if (existing != null && sales[saleKey] != null) {
+        draft.correctCountDetails(
+          row,
+          lot: row.lot,
+          expiry: row.expiry,
+          saleNet: sales[saleKey]!.net,
+        );
+      }
+      if (requireSalePrice && (row.lotSaleNet ?? variant.salePrice) <= 0) {
+        needsPrice.putIfAbsent(saleKey, () => n + 1);
+      }
       if (row.qty + qty > StockBook.maxQuantity) {
         throw ArgumentError('row-${n + 1}');
       }
@@ -602,7 +673,24 @@ class ReceiptDraft {
       );
       final id = draft.movements.first.id;
       ids.add(id);
+      movementLots[id] = saleKey;
       prices[id] = cost;
+      if (calculated != null) totals[id] = calculated.lines[n].total;
+    }
+    final byVariant = <String, Set<int>>{};
+    for (final e in sales.entries) {
+      (byVariant[e.key.$1] ??= {}).add(e.value.net);
+    }
+    for (final e in needsPrice.entries) {
+      if (!sales.containsKey(e.key)) throw ArgumentError('sale-${e.value}');
+    }
+    for (final variant in draft.variants) {
+      final single = byVariant[variant.id]?.singleOrNull;
+      if (single != null &&
+          calculated == null &&
+          !keepVariantPrice.contains(variant.id)) {
+        draft.setSalePrice(variant, single);
+      }
     }
     final invoice = invoices.recordReceipt(
       stock: draft,
@@ -611,6 +699,8 @@ class ReceiptDraft {
       supplier: party,
       movementIds: ids,
       unitPrices: prices,
+      salePrices: {for (final id in ids) id: ?sales[movementLots[id]]},
+      lineTotals: totals,
       // Preserve the posting time of the stock movements when backdating.
       time: invoiceDate == null
           ? null

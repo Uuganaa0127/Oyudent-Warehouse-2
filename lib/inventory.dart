@@ -18,7 +18,7 @@ extension _Inventory on _HomeState {
     padding: const EdgeInsets.symmetric(vertical: 38, horizontal: 18),
     child: Column(
       children: [
-        const Icon(Icons.manage_search_outlined, size: 36, color: muted),
+        Icon(Icons.manage_search_outlined, size: 36, color: muted),
         gap(12),
         label(text, color: muted, lines: 2),
         if (reset != null)
@@ -30,10 +30,10 @@ extension _Inventory on _HomeState {
     ),
   );
   Widget chip(String text, bool active, VoidCallback tap) => Material(
-    color: active ? soft : white,
+    color: active ? soft : cardSurface,
     shape: RoundedRectangleBorder(
       borderRadius: radius(9),
-      side: BorderSide(color: active ? const Color(0xffd6d2ff) : line),
+      side: BorderSide(color: active ? indigo : panelEdge),
     ),
     child: InkWell(
       borderRadius: radius(9),
@@ -50,9 +50,37 @@ extension _Inventory on _HomeState {
     ),
   );
   Widget inventory(double width) {
+    if (w.remote?.stockAvailable == false) {
+      return ListView(
+        controller: scroll,
+        padding: const EdgeInsets.all(20),
+        children: [
+          Panel(
+            Column(
+              children: [
+                tileIcon(Icons.cloud_off_outlined, amber),
+                gap(12),
+                label(
+                  t('Stock unavailable', 'Үлдэгдэл ачаалагдсангүй'),
+                  size: 18,
+                  weight: FontWeight.w700,
+                ),
+                gap(14),
+                primary(
+                  t('Reload stock', 'Үлдэгдэл дахин татах'),
+                  Icons.refresh_rounded,
+                  w.onlineBusy || w.sending ? null : () => w.refreshOnline(),
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
     final narrow = width < 620;
     final words = _searchWords(query);
     final selectedBrand = brandKey(catalogBrand);
+    final limit = alertLimit;
     final items = w.items
         .where(
           (i) =>
@@ -62,21 +90,33 @@ extension _Inventory on _HomeState {
               (words.isEmpty || _matchesWords(i, words)) &&
               switch (filter) {
                 _Filter.all => true,
-                _Filter.low => i.low,
+                _Filter.available => i.qty > 0,
+                _Filter.low => i.qty <= (limit ?? i.minimum),
+                _Filter.empty => i.qty == 0,
                 _Filter.expiry => soon(i),
-                _Filter.attention => flagged(i),
+                _Filter.expired => i.qty > 0 && expired(i),
+                _Filter.attention => flagged(i, limit),
+                _Filter.incomplete => _missingDetails(i),
               },
         )
         .toList();
-    if (filter == _Filter.expiry) {
+    if (filter == _Filter.expiry || filter == _Filter.expired) {
       items.sort((a, b) => a.expiry!.compareTo(b.expiry!));
     }
     if (filter == _Filter.low) items.sort((a, b) => a.qty.compareTo(b.qty));
     String filterName(_Filter f) => switch (f) {
       _Filter.all => t('All stock', 'Бүгд'),
-      _Filter.low => t('Low stock', 'Нөөц бага'),
+      _Filter.available => t('Positive balance', 'Үлдэгдэлтэй'),
+      _Filter.low =>
+        t('Low stock', 'Нөөц бага') + (limit == null ? '' : ' ≤ $limit'),
+      _Filter.empty => t('Zero balance', 'Үлдэгдэлгүй'),
       _Filter.expiry => t('Expiry alerts', 'Хугацаа'),
+      _Filter.expired => t('Expired only', 'Хугацаа хэтэрсэн'),
       _Filter.attention => t('Needs attention', 'Анхаарах'),
+      _Filter.incomplete => t(
+        'Missing lot or expiry',
+        'Цуврал эсвэл хугацаа дутуу',
+      ),
     };
     final products = <String, List<Item>>{};
     for (final item in items) {
@@ -133,14 +173,14 @@ extension _Inventory on _HomeState {
                   vertical: 10,
                 ),
                 decoration: BoxDecoration(
-                  color: white,
-                  border: Border.all(color: line),
+                  color: cardSurface,
+                  border: Border.all(color: panelEdge),
                   borderRadius: radius(9),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(Icons.tune_rounded, size: 16, color: muted),
+                    Icon(Icons.tune_rounded, size: 16, color: muted),
                     gap(7),
                     label(
                       category.isEmpty
@@ -149,11 +189,7 @@ extension _Inventory on _HomeState {
                       size: 13,
                     ),
                     gap(7),
-                    const Icon(
-                      Icons.expand_more_rounded,
-                      color: muted,
-                      size: 16,
-                    ),
+                    Icon(Icons.expand_more_rounded, color: muted, size: 16),
                   ],
                 ),
               ),
@@ -179,6 +215,9 @@ extension _Inventory on _HomeState {
         gap(16),
         Panel(
           pad: 0,
+          corners: items.isEmpty
+              ? radius(16)
+              : const BorderRadius.vertical(top: Radius.circular(16)),
           Column(
             children: [
               Padding(
@@ -208,9 +247,9 @@ extension _Inventory on _HomeState {
                   t('No matching products', 'Бараа олдсонгүй'),
                   reset: () => go(_Page.inventory),
                 )
-              else ...[
-                if (!narrow)
-                  ColoredBox(color: paper, child: _productLine(width)),
+              else if (!narrow) ...[
+                Divider(height: 1, color: line),
+                ColoredBox(color: paper, child: _productLine(width)),
               ],
             ],
           ),
@@ -220,8 +259,8 @@ extension _Inventory on _HomeState {
     return catalogRows(
       width,
       header,
-      products.values,
-      (rows) => _productGroup(rows, width, searching),
+      products.values.indexed,
+      (row) => _productGroup(row.$2, width, searching, row.$1.isOdd),
     );
   }
 
@@ -257,7 +296,8 @@ extension _Inventory on _HomeState {
       if (codes.isEmpty && p != null && p.manufacturer.isNotEmpty)
         p.manufacturer,
     ].join('  ·  ');
-    Widget heading(String text) => label(text, color: muted, size: 12);
+    Widget heading(String text) =>
+        label(text, color: muted, size: 12, weight: FontWeight.w700);
     Widget column(double size, Widget child, {bool end = false}) => SizedBox(
       width: size,
       child: Align(
@@ -372,7 +412,12 @@ extension _Inventory on _HomeState {
     );
   }
 
-  Widget _productGroup(List<Item> rows, double width, bool searching) {
+  Widget _productGroup(
+    List<Item> rows,
+    double width,
+    bool searching,
+    bool alternate,
+  ) {
     final p = rows.first.product;
     final variants = <String, List<Item>>{};
     for (final i in rows) {
@@ -381,85 +426,96 @@ extension _Inventory on _HomeState {
     // While filtering, show the matching lots without requiring a second click.
     final expanded = searching ? openProduct != p.id : openProduct == p.id;
     final narrow = width < 620;
-    return Column(
+    return DecoratedBox(
       key: ValueKey('group-${p.id}'),
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        const Divider(height: 1, color: line),
-        Builder(
-          builder: (rowContext) => Material(
-            color: expanded ? const Color(0xfff2f1ff) : white,
-            child: Semantics(
-              expanded: expanded,
-              button: true,
-              child: InkWell(
-                key: ValueKey('product-${p.id}'),
-                onTap: () {
-                  update(() => openProduct = openProduct == p.id ? null : p.id);
-                  if (!expanded) _showExpandedProduct(rowContext);
-                },
-                child: _productLine(
-                  width,
-                  rows: rows,
-                  variants: variants.length,
-                  expanded: expanded,
+      position: DecorationPosition.foreground,
+      decoration: BoxDecoration(
+        border: Border(
+          left: BorderSide(color: panelEdge),
+          right: BorderSide(color: panelEdge),
+          bottom: BorderSide(color: line),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Builder(
+            builder: (rowContext) => Material(
+              color: expanded ? soft : (alternate ? lightSilver : cardSurface),
+              child: Semantics(
+                expanded: expanded,
+                button: true,
+                child: InkWell(
+                  key: ValueKey('product-${p.id}'),
+                  onTap: () {
+                    update(
+                      () => openProduct = openProduct == p.id ? null : p.id,
+                    );
+                    if (!expanded) _showExpandedProduct(rowContext);
+                  },
+                  child: _productLine(
+                    width,
+                    rows: rows,
+                    variants: variants.length,
+                    expanded: expanded,
+                  ),
                 ),
               ),
             ),
           ),
-        ),
-        if (expanded)
-          ColoredBox(
-            color: const Color(0xfff8f9fd),
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(
-                narrow ? 9 : 24,
-                4,
-                narrow ? 9 : 18,
-                16,
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      gap(3),
-                      Expanded(
-                        child: label(
-                          t('Variants', 'Хувилбар'),
-                          color: muted,
-                          size: 13,
-                          weight: FontWeight.w700,
-                        ),
-                      ),
-                      TextButton.icon(
-                        key: ValueKey('variant-ADD-${p.id}'),
-                        onPressed: () => addVariant(p),
-                        icon: const Icon(Icons.add_rounded, size: 18),
-                        label: Text(t('Add variant', 'Хувилбар нэмэх')),
-                      ),
-                    ],
-                  ),
-                  WarehousePages(
-                    w: w,
-                    id: 'inventory-variants-${p.id}',
-                    rows: variants.values.toList(),
-                    resetKey: (query, p.id, filter),
-                    builder: (page) => Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
+          if (expanded)
+            ColoredBox(
+              color: paper,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  narrow ? 9 : 24,
+                  4,
+                  narrow ? 9 : 18,
+                  16,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
                       children: [
-                        for (final lots in page) ...[
-                          if (lots != page.first) gap(10),
-                          _variantGroup(lots, width),
-                        ],
+                        gap(3),
+                        Expanded(
+                          child: label(
+                            t('Variants', 'Хувилбар'),
+                            color: muted,
+                            size: 13,
+                            weight: FontWeight.w700,
+                          ),
+                        ),
+                        TextButton.icon(
+                          key: ValueKey('variant-ADD-${p.id}'),
+                          onPressed: () => addVariant(p),
+                          icon: const Icon(Icons.add_rounded, size: 18),
+                          label: Text(t('Add variant', 'Хувилбар нэмэх')),
+                        ),
                       ],
                     ),
-                  ),
-                ],
+                    WarehousePages(
+                      w: w,
+                      id: 'inventory-variants-${p.id}',
+                      rows: variants.values.toList(),
+                      resetKey: (query, p.id, filter),
+                      builder: (page) => Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (final lots in page) ...[
+                            if (lots != page.first) gap(10),
+                            _variantGroup(lots, width),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
-          ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -499,7 +555,8 @@ extension _Inventory on _HomeState {
         : spec.label;
     final refs = [
       if (spec.ref.isNotEmpty) 'REF ${spec.ref}',
-      if (spec.barcode.isNotEmpty) spec.barcode,
+      if (spec.barcode.isNotEmpty && lots.every((i) => i.lot.isEmpty))
+        spec.barcode,
       if (spec.unit.isNotEmpty) catalogTitle('unit', spec.unit, w.mn),
     ].join('  ·  ');
     final add = TextButton.icon(
@@ -509,9 +566,9 @@ extension _Inventory on _HomeState {
       label: Text(t('Receive a lot', 'Цуврал орлогодох')),
     );
     return Material(
-      color: white,
+      color: cardSurface,
       shape: RoundedRectangleBorder(
-        side: const BorderSide(color: line),
+        side: BorderSide(color: line),
         borderRadius: radius(11),
       ),
       clipBehavior: Clip.antiAlias,
@@ -735,7 +792,7 @@ extension _Inventory on _HomeState {
     final lot = item.lot.isEmpty ? '—' : item.lot;
     final qty = nf.format(item.qty);
     final expiryColor = soon(item) ? red : muted;
-    Widget field(String title, String value, {Color color = ink}) => Expanded(
+    Widget field(String title, String value, {Color? color}) => Expanded(
       child: Padding(
         padding: const EdgeInsets.only(right: 8),
         child: Column(
@@ -758,7 +815,7 @@ extension _Inventory on _HomeState {
       key: ValueKey('item-${item.id}'),
       onTap: () => detail(item),
       child: Container(
-        decoration: const BoxDecoration(
+        decoration: BoxDecoration(
           border: Border(top: BorderSide(color: line)),
         ),
         padding: EdgeInsets.symmetric(
@@ -821,8 +878,6 @@ extension _Inventory on _HomeState {
                 date(item.expiry),
                 color: soon(item) ? red : ink,
               ),
-              if (width >= 815)
-                field(t('Unit cost', 'Нэгж өртөг'), cash(item.price)),
               field(t('On hand', 'Үлдэгдэл'), qty),
               SizedBox(
                 width: w.mn ? 140 : 110,
@@ -843,10 +898,10 @@ extension _Inventory on _HomeState {
                 onPressed: w.sending || w.onlineBusy
                     ? null
                     : () => _moveBalance(item),
-                icon: const Icon(Icons.swap_horiz_rounded, color: indigo),
+                icon: Icon(Icons.swap_horiz_rounded, color: indigo),
               ),
             gap(6),
-            const Icon(Icons.chevron_right_rounded, size: 18, color: muted),
+            Icon(Icons.chevron_right_rounded, size: 18, color: muted),
           ],
         ),
       ),
@@ -981,7 +1036,7 @@ extension _Inventory on _HomeState {
                       horizontal: slim ? 14 : 20,
                       vertical: 14,
                     ),
-                    decoration: const BoxDecoration(
+                    decoration: BoxDecoration(
                       border: Border(top: BorderSide(color: line)),
                     ),
                     child: Row(
@@ -1035,7 +1090,7 @@ extension _Inventory on _HomeState {
                           weight: FontWeight.w700,
                         ),
                         gap(10),
-                        const Icon(
+                        Icon(
                           Icons.chevron_right_rounded,
                           size: 18,
                           color: muted,

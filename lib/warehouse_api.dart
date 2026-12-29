@@ -4,7 +4,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart' show compute, kIsWeb;
 import 'package:http/http.dart' as http;
 
-import 'invoices.dart' show InvoiceBook, InvoiceSignInExpired;
+import 'invoices.dart'
+    show InvoiceBook, InvoiceSignInExpired, WarehouseInvoice, transferReceiptId;
 import 'receipt_links.dart';
 import 'warehouse_api_branches.dart';
 
@@ -52,6 +53,38 @@ class WarehouseApiException implements Exception {
 
   @override
   String toString() => _en;
+}
+
+class DuplicateLotNumber extends WarehouseApiException {
+  const DuplicateLotNumber({super.statusCode})
+    : super(
+        'This lot number is already used. Enter another or select Auto.',
+        'Цувралын дугаар бүртгэлтэй байна. Өөр дугаар оруулах эсвэл Авто сонгоно уу.',
+      );
+}
+
+// The Go variant handler rejects this specific conflict before its write
+// transaction. A generic 409, timeout or unconfirmed save is never retryable.
+bool _duplicateLotResponse(http.Response response) {
+  final code = response.statusCode;
+  if (!const {200, 400, 409, 422}.contains(code)) return false;
+  try {
+    final data = _decodeResponse(response.bodyBytes);
+    if (data is! WarehouseApiRow ||
+        data['status'] == 'success' ||
+        data['success'] == true) {
+      return false;
+    }
+    return (code >= 400 ||
+            const {'error', 'failed', 'fail'}.contains(data['status']) ||
+            data['success'] == false ||
+            data['error'] is String) &&
+        ['message', 'msg', 'error'].any(
+          (key) => _text(data[key]).toLowerCase() == 'barcode already exists',
+        );
+  } on FormatException {
+    return false;
+  }
 }
 
 const _invalid = WarehouseApiException(
@@ -181,6 +214,11 @@ class WarehouseApi {
     }
     final code = response.statusCode;
     if (auth && code == 401) throw InvoiceSignInExpired();
+    if (write &&
+        request.url.path.endsWith('/product/variant/') &&
+        _duplicateLotResponse(response)) {
+      throw DuplicateLotNumber(statusCode: code);
+    }
     if (code == 403 && request.url.path.endsWith('/warehouse/counts')) {
       throw const WarehouseApiException(
         'Check your branch access and stock count permission.',
@@ -303,6 +341,24 @@ class WarehouseApi {
 
   /// Ownership is independent of supplier, buyer and delivery addresses.
   bool _matches(Map row, String branch, {bool allowUnscoped = true}) {
+    // Go's stock, location and catalogue lists normally use just branch_id.
+    // Avoid allocating sets for those rows. Any other ownership field goes
+    // through the full conflict checks below, even with a matching ID.
+    if (row['branchId'] == null &&
+        row['branchID'] == null &&
+        row['branch'] == null &&
+        row['branch_name'] == null &&
+        row['branchName'] == null &&
+        row['in_invoice'] is! Map &&
+        row['inInvoice'] is! Map &&
+        row['invoice'] is! Map &&
+        row['order'] is! Map &&
+        row['out_invoice'] is! Map &&
+        row['outInvoice'] is! Map &&
+        row['warehouse'] is! Map) {
+      final id = _text(row['branch_id']);
+      return id.isEmpty || id == 'null' ? allowUnscoped : id == branch;
+    }
     final ids = <String>{}, labels = <String>{};
     void add(Set<String> target, Object? raw) {
       final value = _text(raw);
@@ -965,6 +1021,15 @@ class WarehouseApi {
     return result;
   }
 
+  /// Join line quantities to their order status before counting a sale.
+  /// Called on demand, never during normal branch startup.
+  Future<List<WarehouseApiRow>> salesLines(String branch) => _list(
+    '/order/item/list',
+    branch: branch,
+    query: _all,
+    ownership: _Ownership.document,
+  );
+
   Future<List<WarehouseApiRow>> orders(String branch, {String? status}) =>
       _list(
         '/order/list',
@@ -1012,12 +1077,30 @@ class WarehouseApi {
     }
     _required(payload['companyId']);
     final response = await _post('/order/', null, payload);
+    _confirmOrder(response, id);
+  }
+
+  /// This is the POS stock transaction. The server assigns the dispatch
+  /// timestamp, issues FIFO stock and creates the other branch's TR- receipt.
+  Future<void> shipTransfer(String id) async {
+    if (transferReceiptId(id) == null) throw _invalid;
+    final response = await _post('/order/${_segment(id)}/ship', null, const {});
+    _confirmOrder(response, id);
+  }
+
+  void _confirmOrder(WarehouseApiRow response, String id) {
     final data = response['data'];
-    final savedId = _text(
-      data is Map ? data['id'] ?? data['order_id'] : response['id'],
-    );
+    // Go returns the saved order ID as data. Older responses
+    // may use a named field. Every returned ID must identify this order.
+    final savedIds = {
+      if (data is String || data is num) _text(data),
+      if (data is Map && data['id'] != null) _text(data['id']),
+      if (data is Map && data['order_id'] != null) _text(data['order_id']),
+      if (response['id'] != null) _text(response['id']),
+      if (response['order_id'] != null) _text(response['order_id']),
+    };
     if ((response['status'] != 'success' && response['success'] != true) ||
-        (savedId.isNotEmpty && savedId != id)) {
+        savedIds.singleOrNull != id) {
       throw _uncertain;
     }
   }
@@ -1063,8 +1146,9 @@ class WarehouseApi {
   /// only when editing the corresponding invoice.
   Future<WarehouseApiRow> saveReceipt(
     String branch,
-    WarehouseApiRow fields,
-  ) async {
+    WarehouseApiRow fields, {
+    WarehouseInvoice? countReceipt,
+  }) async {
     _verify(fields, branch);
     final date = _required(fields['in_invoice_date']);
     final parsed = DateTime.tryParse(date);
@@ -1098,15 +1182,114 @@ class WarehouseApi {
       });
     }
     if (items.isEmpty) throw _invalid;
-    final result = await _post('/in-invoice/', null, {
+    if (countReceipt != null) {
+      final byId = {for (final line in countReceipt.lines) line.stockId: line};
+      if (countReceipt.branchId != branch ||
+          countReceipt.remoteId != fields['id'] ||
+          fields['invoice_number'] != countReceipt.number ||
+          date != countReceipt.time.toIso8601String().split('T').first ||
+          byId.length != stockIds.length) {
+        throw _invalid;
+      }
+      for (final item in items) {
+        for (final row in _rows(item['lines'])) {
+          final line = byId[row['stock_id']];
+          if (line == null ||
+              line.productId != item['product_id'] ||
+              line.variantId != item['product_variant_id'] ||
+              line.warehouseId != row['warehouse_id'] ||
+              line.originalQuantity != row['quantity']) {
+            throw _invalid;
+          }
+        }
+      }
+    }
+    final preserveBlank =
+        countReceipt != null &&
+        countReceipt.canCorrectUnnumberedReceipt &&
+        fields['invoice_number'] == '';
+    return _postReceipt({
       if (_text(fields['id']).isNotEmpty) 'id': fields['id'],
       'branchId': _required(branch),
-      'invoice_number': _required(fields['invoice_number']),
+      'invoice_number': preserveBlank
+          ? ''
+          : _required(fields['invoice_number']),
       'in_invoice_date': date,
       'list': items,
     });
-    if (result['status'] != 'success') throw _uncertain;
-    return result;
+  }
+
+  /// Update only an existing POS opening after a verified count decision.
+  /// Go adjusts stock by (quantity - first_quantity). Both must stay zero.
+  /// Omit the invoice date so a missing date stays missing.
+  Future<void> correctCountOpening(
+    String branch,
+    WarehouseInvoice opening, {
+    required String lot,
+    required String expiry,
+    required num net,
+    required num gross,
+  }) async {
+    if (!opening.canCorrectCountOpening || opening.branchId != branch) {
+      throw _invalid;
+    }
+    final line = opening.lines.single;
+    if (expiry.isNotEmpty) {
+      final date = DateTime.tryParse(expiry);
+      if (date == null ||
+          date.year <= 1 ||
+          date.toIso8601String().split('T').first != expiry) {
+        throw _invalid;
+      }
+    }
+    _positive(net, allowZero: true);
+    _positive(gross, allowZero: true);
+    await _postReceipt({
+      'id': _required(opening.remoteId),
+      'branchId': _required(branch),
+      'invoice_number': opening.number,
+      'list': [
+        {
+          'branch_id': branch,
+          'product_id': _required(line.productId),
+          'product_variant_id': _required(line.variantId),
+          'unit_cost': line.unitCost,
+          'net_unit_price': net,
+          'gross_unit_price': gross,
+          'expiration_date': expiry.isEmpty ? null : '$expiry 00:00',
+          'lines': [
+            {
+              'warehouse_id': _required(line.warehouseId),
+              'stock_id': _required(line.stockId),
+              'quantity': 0,
+              'batch_number': _required(lot),
+              'include_in_stock_report': line.includeInStockReport,
+            },
+          ],
+        },
+      ],
+    });
+  }
+
+  Future<WarehouseApiRow> _postReceipt(WarehouseApiRow fields) async {
+    final result = await _post('/in-invoice/', null, fields);
+    final data = result['data'];
+    if (result['status'] != 'success' || data == false) throw _uncertain;
+    // Go returns a scalar UUID. Older proxies return named fields or just
+    // acknowledge the write. Never accept conflicting identities on edits.
+    final ids = {
+      if (data is String || data is num) _text(data),
+      for (final row in [result, if (data is Map) data])
+        for (final key in const ['in_invoice_id', 'inInvoiceId', 'id'])
+          _text(row[key]),
+    }..removeAll({'', 'null', 'true'});
+    final expected = _text(fields['id']);
+    if (ids.length > 1 ||
+        ids.contains('false') ||
+        (ids.isNotEmpty && expected.isNotEmpty && ids.single != expected)) {
+      throw _uncertain;
+    }
+    return {...result, 'id': ids.singleOrNull ?? ''};
   }
 
   Future<List<WarehouseApiRow>> counts(String branch, {String? id}) =>
@@ -1153,6 +1336,7 @@ class WarehouseApi {
         'stock_id': _required(row['stock_id']),
         if (row.containsKey('location_id')) 'location_id': row['location_id'],
         if (row['placements'] != null) 'placements': row['placements'],
+        if (row['note'] != null) 'note': _required(row['note']),
         'expected': row['expected'],
         'counted': row['counted'],
         if (row['expiration_date'] != null)

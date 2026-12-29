@@ -21,31 +21,44 @@ class ConnectedActions {
   Future<String> _generateBarcode(
     String supplierCode,
     String categoryCode,
-    Set<String> reserved,
-  ) async {
-    final code = await source.api.generateBarcode(
-      source.scope,
-      supplierCode: supplierCode,
-      categoryCode: categoryCode,
-    );
-    if (code.length > 100 || !Barcode128.supports(code)) {
-      throw const WarehouseApiException(
-        'The generated barcode is invalid. Enter a barcode manually.',
-        'Үүсгэсэн баркод буруу байна. Баркодоо гараар оруулна уу.',
+    Set<String> reserved, {
+    String? preferred,
+  }) async {
+    final api = source.api;
+    Future<bool> available(String code) async =>
+        reserved.add(code.toLowerCase()) && !await api.lotNumberInUse(code);
+    if (preferred != null && await available(preferred)) return preferred;
+    String seed = '';
+    for (var attempt = 0; attempt < 2; attempt++) {
+      seed = await api.generateBarcode(
+        source.scope,
+        supplierCode: supplierCode,
+        categoryCode: categoryCode,
       );
+      if (seed.length > 50 || !Barcode128.supports(seed)) {
+        throw const WarehouseApiException(
+          'The generated lot number is invalid. Enter a lot number manually.',
+          'Үүсгэсэн цувралын дугаар буруу байна. Дугаараа гараар оруулна уу.',
+        );
+      }
+      if (await available(seed)) return seed;
     }
-    if (!reserved.add(code.toLowerCase())) {
-      throw const WarehouseApiException(
-        'The generated barcode is already in use. Enter a different barcode.',
-        'Үүсгэсэн баркод бүртгэлтэй байна. Өөр баркод оруулна уу.',
-      );
+    // Some installations keep returning the same sequence value. Keep its
+    // supplier prefix, stay within varchar(50), and check each new candidate.
+    final random = math.Random.secure();
+    final prefix = seed.substring(0, math.min(42, seed.length));
+    for (var attempt = 0; attempt < 3; attempt++) {
+      final suffix = random.nextInt(100000000).toString().padLeft(8, '0');
+      final candidate = '$prefix$suffix';
+      if (await available(candidate)) return candidate;
     }
-    return code;
+    throw const DuplicateLotNumber();
   }
 
   Future<List<(String, String)>> saveCatalog(
     List<Variant> variants, {
     required Set<int> automaticBarcodes,
+    Set<int> generatedBarcodes = const {},
     Product? existing,
     Variant? editing,
   }) async {
@@ -61,7 +74,9 @@ class ConnectedActions {
                 variants.length != 1))) {
       throw _refreshNeeded;
     }
-    final codesNeeded = existing == null || automaticBarcodes.isNotEmpty;
+    // Keep numbers already shown on another tab ahead of blank fields.
+    final automatic = {...generatedBarcodes, ...automaticBarcodes};
+    final codesNeeded = existing == null || automatic.isNotEmpty;
     final supplier = codesNeeded
         ? _code('manufacturer', product.manufacturer)
         : '';
@@ -92,20 +107,41 @@ class ConnectedActions {
       ]);
     }
     final reserved = {
+      for (final item in source.book.items) item.lot.trim().toLowerCase(),
       for (final v in source.book.variants) ...[
         v.ref.toLowerCase(),
         v.barcode.toLowerCase(),
       ],
       for (final (index, v) in variants.indexed) ...[
         v.ref.toLowerCase(),
-        if (!automaticBarcodes.contains(index)) v.barcode.toLowerCase(),
+        if (!automatic.contains(index)) v.barcode.toLowerCase(),
       ],
     };
-    for (final index in automaticBarcodes) {
+    // Validate typed values before creating the parent. Never substitute an
+    // automatic lot for a manufacturer's number entered by the operator.
+    for (final (i, v) in variants.indexed) {
+      if (automatic.contains(i) || v.barcode == editing?.barcode) continue;
+      if (v.barcode.length > 50) {
+        throw const WarehouseApiException(
+          'Use at most 50 characters for a lot number.',
+          'Цувралын дугаар 50 хүртэл тэмдэгттэй байна.',
+        );
+      }
+      if (await api.lotNumberInUse(
+        v.barcode,
+        exceptVariantId: editing == null ? null : variantId,
+      )) {
+        throw const DuplicateLotNumber();
+      }
+    }
+    for (final index in automatic) {
       fields[index]['barCode'] = await _generateBarcode(
         supplier,
         category,
         reserved,
+        preferred: generatedBarcodes.contains(index)
+            ? variants[index].barcode
+            : null,
       );
     }
     final saved = <(String, String)>[];
@@ -127,10 +163,24 @@ class ConnectedActions {
         });
       }
       for (final (i, fieldsForVariant) in fields.indexed) {
-        final id = await api.saveVariant(scope, {
+        Future<String> saveVariant() => api.saveVariant(scope, {
           ...fieldsForVariant,
           'productId': productId,
         });
+        String id;
+        try {
+          id = await saveVariant();
+        } on DuplicateLotNumber {
+          if (!automatic.contains(i)) rethrow;
+          // Another workstation claimed the number between lookup and POST.
+          // Retry only this confirmed, rejected variant. Never repeat a parent.
+          fieldsForVariant['barCode'] = await _generateBarcode(
+            supplier,
+            category,
+            reserved,
+          );
+          id = await saveVariant();
+        }
         saved.add((productId, id));
         for (final (n, bytes) in images[i].indexed) {
           await api.uploadImage(
@@ -155,15 +205,24 @@ class ConnectedActions {
     return saved;
   }
 
-  /// Group the reviewed lines by variant, MNT prices and expiry, then merge
-  /// lots within each warehouse, retaining shelf assignments.
-  Future<String> receive(StockBook preview, WarehouseInvoice invoice) async {
+  Future<String> receive(StockBook preview, WarehouseInvoice invoice) async =>
+      (await _receive(preview, invoice)).id;
+
+  /// A lot can span multiple shelves. Allocate its unit cost only after
+  /// combining the line totals so a one-tögrög rounding remainder is kept.
+  Future<_PostedReceipt> _receive(
+    StockBook preview,
+    WarehouseInvoice invoice,
+  ) async {
     if (invoice.to != source.branch || invoice.transfer) throw _refreshNeeded;
-    final items = <String, WarehouseApiRow>{};
-    final lotGroups = <String, String>{};
+    final lots = <_LotKey, _PostedLot>{};
     final byId = {for (final v in source.book.variants) v.id: v};
     for (final (index, line) in invoice.lines.indexed) {
-      final local = preview.item(line.itemId).spec;
+      final balance = preview.item(line.itemId);
+      final local = balance.spec;
+      final net = line.netUnitPrice ?? balance.lotSaleNet ?? local.salePrice;
+      final gross =
+          line.grossUnitPrice ?? (net * (100 + vatPercent) / 100).round();
       final variant = byId[local.id];
       if (variant == null || variant.ref != line.ref) throw _refreshNeeded;
       final productId = source.productId(variant.product);
@@ -179,68 +238,67 @@ class ConnectedActions {
           '${index + 1}-р мөрөнд бүртгэлтэй хувилбар, тавиур сонгоно уу.',
         );
       }
-      final item = {
-        'product_id': productId,
-        'product_variant_id': variantId,
-        'unit_cost': line.price,
-        'net_unit_price': local.salePrice,
-        'gross_unit_price': withVat(local.salePrice),
-        'expiration_date': line.expiry?.toIso8601String().split('T').first,
-      };
-      final key = jsonEncode(item);
-      final lot = jsonEncode([
-        productId,
-        variantId,
-        warehouse,
-        line.lot,
-        item['expiration_date'],
-      ]);
-      if (lotGroups.putIfAbsent(lot, () => key) != key) {
+      final key = (productId, variantId, warehouse, line.lot);
+      final lot = lots.putIfAbsent(
+        key,
+        () => _PostedLot(
+          net,
+          gross,
+          receiptDay(line.expiry),
+          local.includeHealth,
+        ),
+      );
+      if (lot.net != net ||
+          lot.gross != gross ||
+          lot.expiry != receiptDay(line.expiry)) {
         throw const WarehouseApiException(
-          'Use one cost and sale price per lot and warehouse.',
-          'Нэг агуулахад ижил цувралын өртөг, зарах үнэ ижил байх ёстой.',
+          'Use the same selling price and expiry on every shelf of this lot.',
+          'Цувралын бүх тавиур дээр ижил зарах үнэ, дуусах хугацаа оруулна уу.',
         );
       }
+      lot.quantity += line.quantity;
+      lot.costTotal += line.unitCost == null
+          ? line.total
+          : line.unitCost! * line.quantity;
+      lot.placements.update(
+        location,
+        (qty) => qty + line.quantity,
+        ifAbsent: () => line.quantity,
+      );
+    }
+    final items = <String, WarehouseApiRow>{};
+    for (final entry in lots.entries) {
+      final (product, variant, warehouse, batch) = entry.key;
+      final lot = entry.value;
+      final item = {
+        'product_id': product,
+        'product_variant_id': variant,
+        'net_unit_price': lot.net,
+        'gross_unit_price': lot.gross,
+        'unit_cost': lot.unitCost,
+        'expiration_date': lot.expiry.isEmpty ? null : lot.expiry,
+      };
       final group = items.putIfAbsent(
-        key,
+        jsonEncode(item),
         () => {...item, 'lines': <WarehouseApiRow>[]},
       );
-      final lines = group['lines'] as List<WarehouseApiRow>;
-      final match = lines
-          .where(
-            (row) =>
-                row['warehouse_id'] == warehouse &&
-                row['batch_number'] == line.lot,
-          )
-          .firstOrNull;
-      final row =
-          match ??
-          {
-            'warehouse_id': warehouse,
-            'batch_number': line.lot,
-            'include_in_stock_report': local.includeHealth,
-            'quantity': 0,
-            'placements': <WarehouseApiRow>[],
-          };
-      if (match == null) lines.add(row);
-      row['quantity'] = (row['quantity'] as int) + line.quantity;
-      (row['placements'] as List<WarehouseApiRow>).add({
-        'location_id': location,
-        'quantity': line.quantity.toString(),
+      (group['lines'] as List<WarehouseApiRow>).add({
+        'warehouse_id': warehouse,
+        'batch_number': batch,
+        'include_in_stock_report': lot.include,
+        'quantity': lot.quantity,
+        'placements': [
+          for (final place in lot.placements.entries)
+            {'location_id': place.key, 'quantity': place.value.toString()},
+        ],
       });
     }
     final saved = await source.api.saveReceipt(source.scope, {
       'invoice_number': invoice.number,
-      'in_invoice_date': invoice.time.toIso8601String().split('T').first,
+      'in_invoice_date': receiptDay(invoice.time),
       'list': items.values.toList(),
     });
-    // Older servers only acknowledge a successful post. Keep that success
-    // distinct from an ID we can subsequently verify against the list.
-    final data = saved['data'];
-    final raw = data is Map
-        ? data['in_invoice_id'] ?? data['inInvoiceId'] ?? data['id']
-        : saved['in_invoice_id'] ?? saved['inInvoiceId'] ?? saved['id'];
-    return raw is String || raw is num ? raw.toString().trim() : '';
+    return _PostedReceipt(saved['id'], receiptDay(invoice.time), lots);
   }
 
   /// Returns the order number the server assigned.
@@ -274,24 +332,38 @@ class ConnectedActions {
       final receipt = id('in_invoice_id').isEmpty
           ? id('inInvoiceId')
           : id('in_invoice_id');
-      if ([product, variant, warehouse, receipt].any((v) => v.isEmpty)) {
+      final stock = source.stockId(line.item);
+      if ([product, variant, warehouse, receipt, stock].any((v) => v.isEmpty)) {
         throw _refreshNeeded;
       }
+      final lot = TransferLot(
+        stockId: stock,
+        receiptId: receipt,
+        batch: line.item.lot.trim(),
+        expiry: receiptDay(line.item.expiry),
+      );
+      final marker = lot.note;
+      if (TransferLot.parse(marker) == null) {
+        throw const WarehouseApiException(
+          'The lot details are missing or too long for the order. Check the source receipt.',
+          'Цувралын мэдээлэл дутуу эсвэл хэт урт байна. Орлогын падааныг шалгана уу.',
+        );
+      }
       total += line.price * line.quantity;
-      // One lot can sit on several shelves. The order knows only the lot.
+      // Several shelves may share a stock ID. A receipt can contain many lots.
       final item = items.putIfAbsent(
-        jsonEncode([product, variant, warehouse, receipt, line.price]),
+        jsonEncode([product, variant, warehouse, marker, line.price]),
         () => {
           'productId': product,
           'variantId': variant,
           'warehouseId': warehouse,
-          'inInvoiceId': receipt,
+          ...lot.fields,
           'netUnitPrice': line.price,
           'grossUnitPrice': line.price,
           'quantity': 0,
           'discount': 0,
           'tax': 0,
-          'note': '',
+          'note': marker,
         },
       );
       item['quantity'] = (item['quantity'] as int) + line.quantity;

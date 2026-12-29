@@ -223,7 +223,7 @@ class _PageControls extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text('$size', style: txt(13, FontWeight.w600, indigo)),
-                      const Icon(
+                      Icon(
                         Icons.arrow_drop_down,
                         size: 18,
                         color: indigo,

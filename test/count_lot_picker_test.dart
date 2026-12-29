@@ -1,7 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/testing.dart';
-import 'package:material_ui/material_ui.dart' show TextField;
+import 'package:material_ui/material_ui.dart' show SelectableText, TextField;
 import 'package:oyudent_warehouse/main.dart';
 import 'package:oyudent_warehouse/stock.dart';
 
@@ -132,6 +132,35 @@ void main() {
     },
   );
   testWidgets(
+    'A scan matching both the variant barcode and a single received lot opens that lot',
+    (t) async {
+      final w = Workspace(StockBook.demo());
+      final spec = w.items.first.spec;
+      final printed = w.book.addLot(
+        branch: w.branch,
+        spec: spec,
+        shelf: 'C-020',
+        lot: spec.barcode,
+        expiry: null,
+        price: 740,
+        minimum: 0,
+      );
+      w.book.apply(itemId: printed.id, type: ActionType.receive, quantity: 9);
+      await start(t, w, 1280);
+      await tap(t, key('count-scan'));
+      await t.enterText(key('product-scan-input'), spec.barcode);
+      await t.testTextInput.receiveAction(TextInputAction.done);
+      await t.pumpAndSettle();
+      expect(
+        t.widget<TextField>(key('count-lot')).controller!.text,
+        spec.barcode,
+      );
+      expect(_choice(printed), findsNothing);
+      expect(w.counts.draft(w.branch), isEmpty);
+      expect(t.takeException(), isNull);
+    },
+  );
+  testWidgets(
     'Online multi-lot scan and All products both choose the received balance without posting',
     (t) async {
       final writes = <String>[];
@@ -185,6 +214,8 @@ void main() {
       await t.pumpAndSettle();
       await tap(t, find.text('All products'));
       await tap(t, find.text('Test product'));
+      final identifiers = t.widget<SelectableText>(find.byType(SelectableText));
+      expect(identifiers.data, contains('Lot number  R-1, R-2'));
       await tap(t, key('count-${target.spec.id}'));
       expect(_choice(target), findsOneWidget);
       expect(key('amount'), findsNothing);

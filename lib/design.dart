@@ -1,15 +1,31 @@
 part of 'main.dart';
 
-const ink = Color(0xff162941),
-    muted = Color(0xff586c82),
-    line = Color(0xffdce5ee),
-    paper = Color(0xfff4f8fc),
-    indigo = Color(0xff315dc7),
-    soft = Color(0xffe8f0ff),
-    teal = Color(0xff007668),
-    amber = Color(0xff9f520a),
-    red = Color(0xffb3344d),
-    white = Colors.white;
+// The desktop app has one MaterialApp per isolate. Select its palette before
+// building the routes, including overlays and custom painters.
+bool _night = false;
+const navy = Color(0xff101f38),
+    onNavy = Color(0xffdce6f8),
+    onNavyMuted = Color(0xffa1b6d4),
+    white = Colors.white,
+    cobalt = Color(0xff2459dc);
+Color get ink => _night ? const Color(0xffedf4ff) : const Color(0xff11243e);
+Color get muted => _night ? const Color(0xffb0c2da) : const Color(0xff51647c);
+Color get workspaceSilver =>
+    _night ? const Color(0xff0d182a) : const Color(0xffe9eef5);
+Color get paper => _night ? const Color(0xff223655) : const Color(0xffe3eaf3);
+Color get lightSilver =>
+    _night ? const Color(0xff1c2e48) : const Color(0xfff3f6fa);
+Color get cardSurface => _night ? const Color(0xff16273e) : white;
+Color get line => _night ? const Color(0xff344c68) : const Color(0xffd1dbe8);
+Color get panelEdge =>
+    _night ? const Color(0xff3b526e) : const Color(0xffc1cede);
+Color get controlEdge =>
+    _night ? const Color(0xff67819c) : const Color(0xff9daec3);
+Color get indigo => _night ? const Color(0xff95bcff) : cobalt;
+Color get soft => _night ? const Color(0xff23436c) : const Color(0xffe7efff);
+Color get teal => _night ? const Color(0xff58deca) : const Color(0xff00796e);
+Color get amber => _night ? const Color(0xffffbb68) : const Color(0xffab5206);
+Color get red => _night ? const Color(0xffff8f9d) : const Color(0xffc02d48);
 final nf = NumberFormat('#,##0', 'en_US');
 String cash(int n) => '${nf.format(n)} MNT';
 String qtySigned(int n) => '${n > 0 ? '+' : ''}${nf.format(n)}';
@@ -18,7 +34,7 @@ String date(DateTime? d) =>
 bool soon(Item i) => i.qty > 0 && i.expiring(DateTime.now());
 bool expired(Item i) =>
     i.expiry?.isBefore(DateUtils.dateOnly(DateTime.now())) ?? false;
-bool flagged(Item i) => i.low || soon(i);
+bool flagged(Item i, [int? limit]) => i.qty <= (limit ?? i.minimum) || soon(i);
 List<String> _searchWords(String query) => query.trim().isEmpty
     ? const []
     : query.trim().toLowerCase().split(RegExp(r'\s+'));
@@ -69,12 +85,12 @@ BorderRadius radius([double r = 14]) => BorderRadius.circular(r);
 TextStyle txt([
   double size = 14,
   FontWeight weight = FontWeight.w500,
-  Color color = ink,
+  Color? color,
 ]) => TextStyle(
   fontFamily: 'Warehouse',
   fontSize: size,
   fontWeight: weight,
-  color: color,
+  color: color ?? ink,
   letterSpacing: size >= 25
       ? -.8
       : size >= 15
@@ -86,7 +102,7 @@ Text label(
   String s, {
   double size = 14,
   FontWeight weight = FontWeight.w500,
-  Color color = ink,
+  Color? color,
   int lines = 1,
 }) => Text(
   s,
@@ -96,29 +112,37 @@ Text label(
 );
 Widget gap(double size) => SizedBox(height: size, width: size);
 ThemeData appTheme() {
-  final scheme = ColorScheme.fromSeed(seedColor: indigo).copyWith(
-    primary: indigo,
-    surface: white,
-    onSurface: ink,
-    outline: line,
-    secondary: teal,
-    error: red,
-  );
+  final scheme =
+      ColorScheme.fromSeed(
+        seedColor: cobalt,
+        brightness: _night ? Brightness.dark : Brightness.light,
+      ).copyWith(
+        primary: indigo,
+        surface: cardSurface,
+        onSurface: ink,
+        surfaceContainerLow: lightSilver,
+        surfaceContainer: paper,
+        surfaceContainerHigh: workspaceSilver,
+        outline: controlEdge,
+        outlineVariant: line,
+        secondary: teal,
+        error: red,
+      );
   final shape = RoundedRectangleBorder(borderRadius: radius(10));
   final outline = OutlineInputBorder(
     borderRadius: radius(10),
-    borderSide: const BorderSide(color: line),
+    borderSide: BorderSide(color: controlEdge),
   );
   return ThemeData(
     colorScheme: scheme,
     fontFamily: 'Warehouse',
-    scaffoldBackgroundColor: paper,
+    scaffoldBackgroundColor: workspaceSilver,
     dividerColor: line,
     splashFactory: InkRipple.splashFactory,
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
         shape: shape,
-        backgroundColor: indigo,
+        backgroundColor: cobalt,
         foregroundColor: white,
         minimumSize: const Size(42, 44),
         padding: const EdgeInsets.symmetric(horizontal: 17),
@@ -128,8 +152,8 @@ ThemeData appTheme() {
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
         shape: shape,
-        side: const BorderSide(color: line),
-        backgroundColor: white,
+        side: BorderSide(color: panelEdge),
+        backgroundColor: cardSurface,
         minimumSize: const Size(42, 44),
         foregroundColor: ink,
         padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -145,29 +169,29 @@ ThemeData appTheme() {
     ),
     inputDecorationTheme: InputDecorationThemeData(
       filled: true,
-      fillColor: white,
+      fillColor: cardSurface,
       border: outline,
       enabledBorder: outline,
       focusedBorder: outline.copyWith(
-        borderSide: const BorderSide(color: indigo, width: 1.5),
+        borderSide: BorderSide(color: indigo, width: 1.5),
       ),
       hintStyle: txt(14, FontWeight.w400, muted),
       labelStyle: txt(14, FontWeight.w500, muted),
       contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 15),
     ),
     popupMenuTheme: PopupMenuThemeData(
-      color: white,
-      surfaceTintColor: white,
+      color: cardSurface,
+      surfaceTintColor: cardSurface,
       elevation: 5,
       shape: shape,
     ),
     dialogTheme: DialogThemeData(
-      backgroundColor: white,
-      surfaceTintColor: white,
+      backgroundColor: cardSurface,
+      surfaceTintColor: cardSurface,
       shape: RoundedRectangleBorder(borderRadius: radius(20)),
     ),
     snackBarTheme: SnackBarThemeData(
-      backgroundColor: ink,
+      backgroundColor: navy,
       behavior: SnackBarBehavior.floating,
       shape: shape,
     ),
@@ -175,27 +199,36 @@ ThemeData appTheme() {
 }
 
 class Panel extends StatelessWidget {
-  const Panel(this.child, {super.key, this.onTap, this.pad = 20});
+  const Panel(
+    this.child, {
+    super.key,
+    this.onTap,
+    this.pad = 20,
+    this.corners = const BorderRadius.all(Radius.circular(14)),
+    this.background,
+  });
   final Widget child;
   final VoidCallback? onTap;
   final double pad;
+  final BorderRadius corners;
+  final Color? background;
   @override
   Widget build(BuildContext context) => Container(
     decoration: BoxDecoration(
-      borderRadius: radius(16),
+      borderRadius: corners,
       boxShadow: const [
         BoxShadow(
-          color: Color(0x05091b44),
-          offset: Offset(0, 2),
-          blurRadius: 4,
+          color: Color(0x0e233c61),
+          offset: Offset(0, 3),
+          blurRadius: 10,
         ),
       ],
     ),
     child: Material(
-      color: white,
+      color: background ?? cardSurface,
       shape: RoundedRectangleBorder(
-        side: const BorderSide(color: line),
-        borderRadius: radius(16),
+        side: BorderSide(color: background ?? panelEdge),
+        borderRadius: corners,
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
@@ -268,6 +301,25 @@ Widget pair(String title, String value, {bool large = false}) => Column(
   ],
 );
 
+Widget branchMark(Branch branch) {
+  final centech = branch == Branch.centech;
+  return Container(
+    width: 24,
+    height: 24,
+    alignment: Alignment.center,
+    decoration: BoxDecoration(
+      color: centech ? const Color(0xff00796e) : cobalt,
+      borderRadius: radius(7),
+    ),
+    child: label(
+      centech ? 'C' : 'O',
+      size: 14,
+      weight: FontWeight.w900,
+      color: white,
+    ),
+  );
+}
+
 class _Mark extends CustomPainter {
   const _Mark();
   @override
@@ -278,7 +330,7 @@ class _Mark extends CustomPainter {
         const Rect.fromLTWH(0, 0, 40, 40),
         const Radius.circular(11),
       ),
-      Paint()..color = indigo,
+      Paint()..color = cobalt,
     );
     void face(List<Offset> points, Color color) =>
         c.drawPath(Path()..addPolygon(points, true), Paint()..color = color);
@@ -304,4 +356,25 @@ class _Mark extends CustomPainter {
 
   @override
   bool shouldRepaint(_Mark old) => false;
+}
+
+void _warehouseSuccess(BuildContext context, String message) {
+  ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(
+      SnackBar(
+        key: const ValueKey('warehouse-success'),
+        behavior: SnackBarBehavior.floating,
+        width: math.min(390.0, MediaQuery.sizeOf(context).width - 32),
+        backgroundColor: teal,
+        duration: const Duration(seconds: 2),
+        content: Row(
+          children: [
+            const Icon(Icons.check_circle_outline, color: white, size: 18),
+            gap(8),
+            Expanded(child: Text(message)),
+          ],
+        ),
+      ),
+    );
 }

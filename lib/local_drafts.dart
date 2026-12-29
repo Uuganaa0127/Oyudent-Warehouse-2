@@ -36,7 +36,7 @@ class _RestoredNotice extends StatelessWidget {
     decoration: BoxDecoration(color: soft, borderRadius: radius(10)),
     child: Row(
       children: [
-        const Icon(Icons.restore_rounded, color: indigo, size: 17),
+        Icon(Icons.restore_rounded, color: indigo, size: 17),
         gap(8),
         Expanded(
           child: label(

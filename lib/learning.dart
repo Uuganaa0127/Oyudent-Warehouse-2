@@ -5,6 +5,7 @@ import 'dart:io';
 import 'match_training.dart';
 import 'receipt_draft.dart';
 import 'stock.dart';
+import 'supplier_review.dart';
 
 bool get windowsReader =>
     const bool.fromEnvironment('dart.library.io') && Platform.isWindows;
@@ -26,16 +27,46 @@ File get _worker {
   return script;
 }
 
+/// PyTorch is optional. A normal Windows installation can remember exact
+/// matches without installing Python or loading this training worker.
+Future<bool> checkTrainer() async {
+  if (!windowsReader) return false;
+  try {
+    if (!await File(_python).exists() || !await _worker.exists()) return false;
+    final probe = await Process.run(_python, [
+      '-I',
+      '-B',
+      '-X',
+      'utf8',
+      _worker.path,
+      '--probe',
+    ]).timeout(const Duration(seconds: 35));
+    return probe.exitCode == 0 && jsonDecode(probe.stdout)['gpu'] != null;
+  } catch (_) {
+    return false;
+  }
+}
+
 Future<Hardware> checkHardware() async {
   if (!windowsReader) return noGpu;
   try {
-    final smi = await Process.run(
-      '${Platform.environment['SystemRoot']}/System32/nvidia-smi.exe',
-      [
-        '--query-gpu=name,memory.total,memory.free',
-        '--format=csv,noheader,nounits',
-      ],
-    ).timeout(const Duration(seconds: 10));
+    final env = Platform.environment;
+    final candidates = [
+      if (env['SystemRoot'] != null)
+        '${env['SystemRoot']}/System32/nvidia-smi.exe',
+      if (env['ProgramFiles'] != null)
+        '${env['ProgramFiles']}/NVIDIA Corporation/NVSMI/nvidia-smi.exe',
+    ];
+    final utility = candidates
+        .where((path) => File(path).existsSync())
+        .firstOrNull;
+    if (utility == null) return noGpu;
+    final smi = await Process.run(utility, [
+      '--query-gpu=name,memory.total,memory.free',
+      '--format=csv,noheader,nounits',
+    ]).timeout(const Duration(seconds: 10));
+    if (smi.exitCode != 0) return noGpu;
+    var gpu = '', memory = -1;
     for (final line in (smi.stdout as String).split('\n')) {
       final cells = line.split(',').map((s) => s.trim()).toList();
       final m = RegExp(r'RTX\s+(\d\d)(\d\d)\b').firstMatch(cells.first);
@@ -43,28 +74,18 @@ Future<Hardware> checkHardware() async {
           cells.length != 3 ||
           int.parse(m[1]!) < 30 ||
           int.parse(m[2]!) < 60 ||
-          int.parse(cells[1]) < 5800) {
+          (int.tryParse(cells[1]) ?? 0) < 5800) {
         continue;
       }
-      final memory = int.parse(cells[2]);
-      var training = false;
-      if (memory >= 512 &&
-          await File(_python).exists() &&
-          await _worker.exists()) {
-        try {
-          final probe = await Process.run(_python, [
-            '-I',
-            '-B',
-            '-X',
-            'utf8',
-            _worker.path,
-            '--probe',
-          ]).timeout(const Duration(seconds: 35));
-          training =
-              probe.exitCode == 0 && jsonDecode(probe.stdout)['gpu'] != null;
-        } catch (_) {}
+      final available = int.tryParse(cells[2]) ?? -1;
+      if (available > memory) {
+        memory = available;
+        gpu = cells.first;
       }
-      return (reader: memory >= 5200, trainer: training, gpu: cells.first);
+    }
+    if (gpu.isNotEmpty) {
+      final training = memory >= 512 && await checkTrainer();
+      return (reader: memory >= 5200, trainer: training, gpu: gpu);
     }
   } catch (_) {}
   return noGpu;
@@ -93,22 +114,47 @@ String _alias(ReceiptRow row) {
   return '${row.printedRef.trim().toLowerCase()} $name'.trim();
 }
 
+// Keep the printed code separate from the normalized alias. "A B" + "C"
+// must not recall a review of "A" + "B C". The target must still belong to
+// the same product and manufacturer after the next catalog refresh.
+String _identity(ReceiptRow row, Variant spec) => jsonEncode([
+  row.printedRef.trim().toLowerCase(),
+  spec.product.id,
+  brandKey(spec.product.manufacturer),
+  spec.ref,
+]);
+
+bool _compatible(ReceiptRow row, Variant v, String manufacturer) =>
+    (row.parent == null || row.parent!.id == v.product.id) &&
+    (manufacturer.trim().isEmpty ||
+        sameBrand(manufacturer, v.product.manufacturer));
+
 class MatchLearning {
+  final suppliers = SupplierReviews();
   bool enabled = false, busy = false, failed = false;
   final Map<String, String> examples = {};
+  // Older GPU examples do not include an identity. They remain available
+  // for training, but exact recall requires a new review.
+  final Map<String, String> _identities = {};
+  Iterable<MapEntry<String, String>> get remembered =>
+      examples.entries.where((e) => _identities.containsKey(e.key));
   Map<String, dynamic>? active, previous;
   Process? _process;
   int _epoch = 0;
   Map<String, dynamic> toJson() => {
     'enabled': enabled,
+    if (suppliers.isNotEmpty) 'suppliers': suppliers.toJson(),
     'examples': examples,
+    'identities': _identities,
     'active': active,
     'previous': previous,
   };
   MatchLearning();
   MatchLearning.fromJson(Map<String, dynamic> json) {
+    suppliers.restore(json['suppliers']);
     enabled = json['enabled'] == true;
     examples.addAll(Map<String, String>.from(json['examples'] ?? {}));
+    _identities.addAll(Map<String, String>.from(json['identities'] ?? {}));
     active = json['active'];
     previous = json['previous'];
   }
@@ -127,23 +173,56 @@ class MatchLearning {
     previous = temp;
   }
 
-  bool collect(Iterable<ReceiptRow> rows, StockBook book) {
+  bool collect(
+    Iterable<ReceiptRow> rows,
+    StockBook book, {
+    String manufacturer = '',
+  }) {
     if (!enabled) return false;
-    final approved = <String, Set<String>>{};
+    final approved = <String, Set<(String, String)>>{};
+    final pending = <String, List<ReceiptRow>>{};
     for (final row in rows) {
-      final key = _alias(row);
-      if (row.needsReview || key.isEmpty || row.ref.isEmpty) continue;
-      final spec = book.variants.where((v) => v.ref == row.ref).singleOrNull;
-      if (spec != null) (approved[key] ??= <String>{}).add(spec.id);
+      if (row.needsReview ||
+          row.ambiguous ||
+          row.ref.isEmpty ||
+          _alias(row).isEmpty) {
+        continue;
+      }
+      (pending[row.ref] ??= []).add(row);
+    }
+    if (pending.isEmpty) return false;
+    // Resolve the whole batch in one pass. A duplicated reference can
+    // never prove which variant the reviewer picked.
+    final targets = <String, Variant?>{};
+    for (final spec in book.variants) {
+      if (!pending.containsKey(spec.ref)) continue;
+      targets[spec.ref] = targets.containsKey(spec.ref) ? null : spec;
+    }
+    for (final entry in pending.entries) {
+      final spec = targets[entry.key];
+      if (spec == null) continue;
+      for (final row in entry.value) {
+        if (!_compatible(row, spec, manufacturer)) continue;
+        (approved[_alias(row)] ??= {}).add((spec.id, _identity(row, spec)));
+      }
     }
     var changed = false;
     for (final e in approved.entries) {
-      if (e.value.length != 1 || examples[e.key] == e.value.single) continue;
+      if (e.value.length != 1) {
+        // Conflicting reviews invalidate any earlier exact suggestion.
+        if (examples.remove(e.key) != null) changed = true;
+        _identities.remove(e.key);
+        continue;
+      }
+      final (id, identity) = e.value.single;
+      if (examples[e.key] == id && _identities[e.key] == identity) continue;
       examples.remove(e.key);
-      examples[e.key] = e.value.single;
+      examples[e.key] = id;
+      _identities[e.key] = identity;
       changed = true;
     }
     while (examples.length > 256) {
+      _identities.remove(examples.keys.first);
       examples.remove(examples.keys.first);
     }
     return changed;
@@ -250,12 +329,31 @@ class MatchLearning {
     }
   }
 
-  // Model suggestions are deliberately separate from exact code matches.
-  Variant? suggest(ReceiptRow row, StockBook book) {
-    final model = active;
-    final text = _alias(row);
-    if (!enabled || model == null || row.ref.isNotEmpty || text.isEmpty) {
+  // Neither path changes the draft. Only a reviewer can apply a suggestion.
+  Variant? suggest(
+    ReceiptRow row,
+    StockBook book, {
+    String manufacturer = '',
+    bool useModel = true,
+  }) {
+    if (!enabled || row.ref.isNotEmpty || row.ambiguous || row.needsReview) {
       return null;
+    }
+    final text = _alias(row);
+    if (text.isEmpty) return null;
+    final model = useModel ? active : null;
+    if (model == null) {
+      final id = examples[text];
+      final identity = _identities[text];
+      if (id == null || identity == null) return null;
+      final spec = book.variants.where((v) => v.id == id).singleOrNull;
+      if (spec == null ||
+          !_compatible(row, spec, manufacturer) ||
+          identity != _identity(row, spec) ||
+          book.variants.where((v) => v.ref == spec.ref).singleOrNull != spec) {
+        return null;
+      }
+      return spec;
     }
     final x = _features(text);
     final classes = model['classes'] as List;
@@ -279,8 +377,8 @@ class MatchLearning {
     }
     final choice = book.variants
         .where((v) => v.id == classes[indexes.first])
-        .firstOrNull;
-    if (row.parent != null && choice?.product.id != row.parent?.id) return null;
+        .singleOrNull;
+    if (choice == null || !_compatible(row, choice, manufacturer)) return null;
     return choice;
   }
 }

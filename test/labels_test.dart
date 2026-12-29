@@ -161,22 +161,19 @@ void main() {
     );
     expect(await file.readAsString(), html);
   }, skip: !Platform.isWindows);
-  testWidgets('Switch label between variant and lot at phone width', (
-    tester,
-  ) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(320, 740);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    addTearDown(tester.view.resetPhysicalSize);
-    final w = Workspace(StockBook.demo())..mn = true;
-    final item = w.items.firstWhere((i) => i.lot.isNotEmpty);
+  Future<void> openLabel(
+    WidgetTester tester,
+    Workspace w,
+    Variant spec, {
+    Item? item,
+  }) async {
     await tester.pumpWidget(
       MaterialApp(
         theme: appTheme(),
         home: Builder(
           builder: (c) => Scaffold(
             body: TextButton(
-              onPressed: () => showBarcodeLabel(c, w, item.spec, item: item),
+              onPressed: () => showBarcodeLabel(c, w, spec, item: item),
               child: const Text('Open'),
             ),
           ),
@@ -185,20 +182,149 @@ void main() {
     );
     await tester.tap(find.text('Open'));
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('barcode-art')), findsOneWidget);
-    expect(find.text(item.spec.barcode), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('encode-lot')));
-    await tester.pumpAndSettle();
-    expect(find.text(item.lot), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('format-qr')));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('qr-art')), findsOneWidget);
-    expect(find.byKey(const ValueKey('barcode-art')), findsNothing);
-    expect(find.text(item.lot), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('encode-variant')));
-    await tester.pumpAndSettle();
-    expect(find.text(item.spec.barcode), findsOneWidget);
-    expect(find.byKey(const ValueKey('qr-art')), findsOneWidget);
-    expect(tester.takeException(), isNull);
-  });
+  }
+
+  testWidgets(
+    'Default to the lot and allow the old variant label at phone width',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 740);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final w = Workspace(StockBook.demo())..mn = true;
+      final item = w.items.firstWhere((i) => i.lot.isNotEmpty);
+      await openLabel(tester, w, item.spec, item: item);
+      expect(find.byKey(const ValueKey('barcode-art')), findsOneWidget);
+      expect(find.text(item.lot), findsOneWidget);
+      expect(find.text(item.spec.barcode), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('format-qr')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('qr-art')), findsOneWidget);
+      expect(find.byKey(const ValueKey('barcode-art')), findsNothing);
+      expect(find.text(item.lot), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('encode-variant')));
+      await tester.pumpAndSettle();
+      expect(find.text(item.spec.barcode), findsOneWidget);
+      expect(find.byKey(const ValueKey('qr-art')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('encode-lot')));
+      await tester.pumpAndSettle();
+      expect(find.text(item.lot), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Catalogue uses a single branch lot split across shelves and chooses QR for Cyrillic',
+    (t) async {
+      final w = Workspace(StockBook.empty());
+      final v = w.book.registerCatalog(
+        name: 'Test',
+        category: 'Test',
+        first: const VariantInput(barcode: '1234'),
+      );
+      for (final shelf in ['A', 'B', 'C']) {
+        final other = shelf == 'C';
+        w.book.addLot(
+          branch: other ? Branch.centech : w.branch,
+          spec: v,
+          shelf: shelf,
+          lot: other ? 'OTHER' : 'Цуврал-01',
+          price: 10,
+          minimum: 0,
+          expiry: DateTime(2031, 2, 3),
+        );
+      }
+      await openLabel(t, w, v);
+      expect(find.byKey(const ValueKey('label-lot')), findsNothing);
+      expect(find.byKey(const ValueKey('qr-art')), findsOneWidget);
+      expect(find.text('Цуврал-01'), findsOneWidget);
+      expect(find.textContaining('Expiry'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Catalogue requires a choice for multiple lots and offers a distinct variant label',
+    (t) async {
+      final w = Workspace(StockBook.empty());
+      final v = w.book.registerCatalog(
+        name: 'Test',
+        category: 'Test',
+        first: const VariantInput(barcode: '1234'),
+      );
+      for (final lot in ['ABC', 'Цуврал-02']) {
+        w.book.addLot(
+          branch: w.branch,
+          spec: v,
+          shelf: 'A',
+          lot: lot,
+          price: 10,
+          minimum: 0,
+        );
+      }
+      await openLabel(t, w, v);
+      expect(find.byKey(const ValueKey('barcode-art')), findsNothing);
+      expect(find.byKey(const ValueKey('qr-art')), findsNothing);
+      if (canExportLabel) {
+        expect(
+          t
+              .widget<FilledButton>(find.byKey(const ValueKey('print-label')))
+              .onPressed,
+          isNull,
+        );
+      }
+      Future<void> choose(String value) async {
+        await t.tap(find.byKey(const ValueKey('label-lot')));
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(ValueKey('option-label-lot-$value')));
+        await t.pumpAndSettle();
+        expect(
+          t.widget<SelectableText>(find.byType(SelectableText)).data,
+          value,
+        );
+      }
+
+      await choose('ABC');
+      expect(find.byKey(const ValueKey('barcode-art')), findsOneWidget);
+      await choose('Цуврал-02');
+      expect(find.byKey(const ValueKey('qr-art')), findsOneWidget);
+      await choose(v.barcode);
+      expect(find.textContaining('LOT '), findsNothing);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  for (final lot in ['', '1234']) {
+    testWidgets('Blank or identical lot "$lot" uses the saved code once', (
+      t,
+    ) async {
+      final w = Workspace(StockBook.empty());
+      final v = w.book.registerCatalog(
+        name: 'Test',
+        category: 'Test',
+        first: const VariantInput(barcode: '1234'),
+      );
+      final item = w.book.addLot(
+        branch: w.branch,
+        spec: v,
+        shelf: 'A',
+        lot: lot,
+        price: 10,
+        minimum: 0,
+      );
+      w.book.addLot(
+        branch: w.branch,
+        spec: v,
+        shelf: 'B',
+        lot: 'OTHER',
+        price: 10,
+        minimum: 0,
+      );
+      await openLabel(t, w, v, item: item);
+      expect(find.text('1234'), findsOneWidget);
+      expect(find.byKey(const ValueKey('encode-variant')), findsNothing);
+      expect(item.lot, lot);
+      expect(t.takeException(), isNull);
+    });
+  }
 }

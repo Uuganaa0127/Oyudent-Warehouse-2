@@ -141,6 +141,49 @@ ConnectedWarehouse _source({
 }
 
 void main() {
+  test('Go stock uses original net price on every shelf and skips receipt details when costs are present', () async {
+    var details = 0;
+    final stock = await _source(
+      override: (path, q) {
+        if (path == '/in-invoice/stock-detail/list') {
+          details++;
+          return [];
+        }
+        if (path != '/order/get-available-stocks') return null;
+        return [
+          {
+            ..._line,
+            'base_unit_price': '1450.50',
+            'base_price': '1595.55',
+            'unit_price': '1000',
+            'price': '1100',
+            'in_invoice_id': 'invoice',
+          },
+          {
+            ..._line,
+            'stockId': 126,
+            'batch_number': 'LOT-2',
+            'base_unit_price': '0',
+          },
+        ];
+      },
+    ).load(Branch.centech, '71');
+    final items = stock.book.items;
+    expect(details, 0);
+    expect(items.map((i) => i.price), [2000, 2000, 2000]);
+    expect(items.map((i) => stock.netSalePrice(i.spec, i)), [
+      1450.5,
+      1450.5,
+      0,
+    ]);
+    final saved = jsonDecode(jsonEncode(stock.book.toJson()));
+    final restored = StockBook.fromJson(saved, generateMissingBarcodes: false);
+    expect(
+      restored.items.map((i) => i.expiry),
+      everyElement(DateTime(2027, 7, 31)),
+    );
+  });
+
   test('admin stock uses receipt cost, filters virtual stock and resolves shelf targets', () async {
     final stock = await _source(
       override: (path, q) => switch (path) {
@@ -166,6 +209,18 @@ void main() {
             'id': '125',
             'in_invoice_id': 'invoice',
             'unit_cost': '1200.0000',
+          },
+          {
+            'branch_id': '71',
+            'id': '125',
+            'in_invoice_id': 'other',
+            'unit_cost': 11,
+          },
+          {
+            'branch_id': '24',
+            'id': '125',
+            'in_invoice_id': 'invoice',
+            'unit_cost': 12,
           },
         ],
         _ => null,

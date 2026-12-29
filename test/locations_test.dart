@@ -228,23 +228,23 @@ void main() {
         await tap(find.text('Warehouses'));
         expect(find.text('Demo · This device'), findsOneWidget);
         await tap(find.text('Add shelf'));
-        expect(find.text('$prefix-1-1'), findsOneWidget);
-        expect(find.text('$prefix-1-3'), findsOneWidget);
+        expect(find.text('$prefix-1-1-1'), findsOneWidget);
+        expect(find.text('$prefix-1-1-3'), findsOneWidget);
         await tap(k('shelf-levels'));
         await tap(find.text('2').last);
-        expect(find.text('$prefix-1-3'), findsNothing);
+        expect(find.text('$prefix-1-1-3'), findsNothing);
         await tap(k('location-save'));
         final plan = sites.layout(branch, model.book, Locations.main);
         expect(plan.positions.length, old.positions.length + 1);
-        expect(plan.rackFor('$prefix-1-2'), '$prefix-1-1');
+        expect(plan.rackFor('$prefix-1-1-2'), '$prefix-1-1-1');
         expect(plan.rackFor('$prefix-8-2'), '$prefix-8-2');
-        expect(plan.rackFor('$prefix-1-3'), isNull);
-        expect(plan.tiers('$prefix-1-1'), 2);
-        expect(model.shelves, containsAll(['$prefix-1-1', '$prefix-1-2']));
+        expect(plan.rackFor('$prefix-1-1-3'), isNull);
+        expect(plan.tiers('$prefix-1-1-1'), 2);
+        expect(model.shelves, containsAll(['$prefix-1-1-1', '$prefix-1-1-2']));
         final lot = model.book.addLot(
           branch: branch,
           spec: model.book.items.first.spec,
-          shelf: '$prefix-1-2',
+          shelf: '$prefix-1-1-2',
           lot: 'FIND-LEVEL-TWO',
           price: 5,
           minimum: 1,
@@ -254,45 +254,45 @@ void main() {
         await tap(k('delete-shelf'));
         expect(find.text('Shelf in use'), findsOneWidget);
         expect(
-          find.textContaining('Inventory records still use $prefix-1-2'),
+          find.textContaining('Inventory records still use $prefix-1-1-2'),
           findsOneWidget,
         );
         expect(k('confirm-delete-shelf'), findsNothing);
         await tap(k('cancel-delete-shelf'));
         expect(k('locate-${lot.id}'), findsNothing);
-        await tap(k('level-$prefix-1-2'));
+        await tap(k('level-$prefix-1-1-2'));
         expect(k('locate-${lot.id}'), findsOneWidget);
         await tester.enterText(k('location-search'), 'FIND-LEVEL-TWO');
         await tester.pumpAndSettle();
-        expect(find.textContaining('$prefix-1-2   ·'), findsOneWidget);
+        expect(find.textContaining('$prefix-1-1-2   ·'), findsOneWidget);
         await tap(k('edit-walls'));
         expect(find.text('Add wall'), findsOneWidget);
         expect(find.text('Remove wall'), findsOneWidget);
         await tap(k('layers-more'));
         await tap(k('plan-add-shelf'));
-        expect(find.text('$prefix-2-1'), findsOneWidget);
+        expect(find.text('$prefix-1-2-1'), findsOneWidget);
         await tap(k('draft-shelf-apply'));
         await tap(k('save-layout'));
         await model.pending;
         final read = Workspace(StockBook.demo())..restore(snapshot!);
         final saved = read.locations.layout(branch, read.book, Locations.main);
         expect(saved.positions.length, old.positions.length + 2);
-        expect(saved.tiers('$prefix-1-1'), 3);
-        expect(saved.rackFor('$prefix-2-3'), '$prefix-2-1');
+        expect(saved.tiers('$prefix-1-1-1'), 3);
+        expect(saved.rackFor('$prefix-1-2-3'), '$prefix-1-2-1');
         expect(
           read.locations.shelves(branch, read.book),
-          containsAll(['$prefix-1-3', '$prefix-2-3']),
+          containsAll(['$prefix-1-1-3', '$prefix-1-2-3']),
         );
         expect(
           read.book.items.singleWhere((i) => i.id == lot.id).shelf,
-          '$prefix-1-2',
+          '$prefix-1-1-2',
         );
-        await tester.enterText(k('location-search'), '$prefix-2-2');
+        await tester.enterText(k('location-search'), '$prefix-1-2-2');
         await tester.pumpAndSettle();
         await tap(k('edit-layout'));
         await tap(k('plan-delete-shelf'));
         expect(
-          find.textContaining('$prefix-2-1 · $prefix-2-2 · $prefix-2-3'),
+          find.textContaining('$prefix-1-2-1 · $prefix-1-2-2 · $prefix-1-2-3'),
           findsOneWidget,
         );
         await tap(k('confirm-delete-shelf'));
@@ -302,12 +302,12 @@ void main() {
         await tap(k('plan-delete-shelf'));
         await tap(k('confirm-delete-shelf'));
         await tap(k('plan-cancel'));
-        expect(model.shelves, contains('$prefix-2-3'));
+        expect(model.shelves, contains('$prefix-1-2-3'));
         await tap(k('edit-layout'));
         await tap(k('plan-delete-shelf'));
         await tap(k('confirm-delete-shelf'));
         await tap(k('plan-close'));
-        expect(model.shelves, contains('$prefix-2-3'));
+        expect(model.shelves, contains('$prefix-1-2-3'));
         await tap(k('delete-shelf'));
         expect(find.text('Unsaved layout'), findsOneWidget);
         await tap(find.text('Edit layout').last);
@@ -317,11 +317,11 @@ void main() {
         await model.pending;
         final restored = Workspace(StockBook.demo())..restore(snapshot!);
         expect(
-          restored.shelves.any((s) => s.startsWith('$prefix-2-')),
+          restored.shelves.any((s) => s.startsWith('$prefix-1-2-')),
           isFalse,
         );
-        expect(restored.shelves, contains('$prefix-1-2'));
-        expect(k('level-$prefix-2-2'), findsNothing);
+        expect(restored.shelves, contains('$prefix-1-1-2'));
+        expect(k('level-$prefix-1-2-2'), findsNothing);
         expect(tester.takeException(), isNull);
       },
     );

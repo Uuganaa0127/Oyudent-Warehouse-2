@@ -33,7 +33,8 @@ foreach ($name in @(
     'OyudentWarehouse.exe', 'flutter_windows.dll', 'data/app.so', 'data/icudtl.dat',
     'data/flutter_assets/AssetManifest.bin', 'assistant/brand/node.exe',
     'assistant/brand/worker.mjs', 'assistant/brand/translate.ps1',
-    'assistant/invoice.ps1', 'assistant/learn.py'
+    'assistant/invoice.ps1', 'assistant/install-runtime.ps1', 'assistant/learn.py',
+    'assistant/brand/Node-LICENSE.txt'
 )) {
     if (!$hashes.ContainsKey($name)) { throw "Missing required file $name" }
 }

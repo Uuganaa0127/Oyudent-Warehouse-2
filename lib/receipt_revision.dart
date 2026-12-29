@@ -90,8 +90,9 @@ class ReceiptRevision {
 
   factory ReceiptRevision.parse(
     WarehouseInvoice original,
-    Map<String, String> values,
-  ) {
+    Map<String, String> values, {
+    bool forCount = false,
+  }) {
     String field(String key) => (values[key] ?? '').trim();
     DateTime? day(String key) {
       final text = field(key);
@@ -103,7 +104,9 @@ class ReceiptRevision {
 
     final number = field('number');
     final date = day('date');
-    if (number.isEmpty || date == null) {
+    if ((number.isEmpty &&
+            !(forCount && original.canCorrectUnnumberedReceipt)) ||
+        date == null) {
       throw const ReceiptEditError(
         'Enter an invoice number and a valid date (YYYY-MM-DD).',
         'Падааны дугаар болон зөв огноо оруулна уу (YYYY-MM-DD).',
@@ -154,13 +157,21 @@ class ReceiptRevision {
     return ReceiptRevision(number, date, lines);
   }
 
-  WarehouseApiRow payload(WarehouseInvoice doc, String branch) {
+  WarehouseApiRow payload(
+    WarehouseInvoice doc,
+    String branch, {
+    bool forCount = false,
+  }) {
     const invalid = ReceiptEditError(
       'Reload the complete invoice before editing.',
       'Засахын өмнө падааныг бүрэн татна уу.',
     );
     if (!doc.remote ||
-        !doc.canEditReceipt ||
+        !(doc.canEditReceipt ||
+            (forCount &&
+                doc.canCorrectUnnumberedReceipt &&
+                number.isEmpty &&
+                receiptDay(time) == receiptDay(doc.time))) ||
         doc.transfer ||
         doc.remoteId.isEmpty ||
         doc.branchId != branch ||

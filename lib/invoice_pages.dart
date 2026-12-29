@@ -4,11 +4,14 @@ class _InvoicesPage extends StatefulWidget {
   final Workspace w;
   final bool transfer;
   final VoidCallback? openIncoming;
+  final bool initialPendingOnly, initialNegative;
   const _InvoicesPage({
     super.key,
     required this.w,
     required this.transfer,
     this.openIncoming,
+    this.initialPendingOnly = false,
+    this.initialNegative = false,
   });
   @override
   State<_InvoicesPage> createState() => _InvoicesState();
@@ -20,7 +23,8 @@ class _InvoicesState extends State<_InvoicesPage> {
   bool get transfer => widget.transfer;
   String t(String en, String mn) => w.t(en, mn);
   String query = '', brand = '';
-  bool negative = false;
+  late bool negative = !widget.transfer && widget.initialNegative;
+  late bool pendingOnly = widget.transfer && widget.initialPendingOnly;
   final search = TextEditingController();
 
   @override
@@ -60,8 +64,12 @@ class _InvoicesState extends State<_InvoicesPage> {
   }
 
   Widget invoice(WarehouseInvoice i, bool narrow) {
+    final units = _invoiceUnits(w, i);
+    final stage = _TransferStage.of(i);
     final desc = [
       if (i.transfer) party(i),
+      if (stage != null && i.hasInvoiceDate) _transferAge(w, i),
+      if (stage != null && i.partial) t('Partial', 'Дутуу'),
       if (i.remote && i.lines.isEmpty)
         t('Open to load products', 'Нээж барааг харна уу')
       else
@@ -124,11 +132,19 @@ class _InvoicesState extends State<_InvoicesPage> {
                   ],
                   gap(4),
                   label(desc, size: 12, color: muted, lines: 2),
-                  if (narrow) ...[
+                  if (narrow && (i.transfer || i.lines.isNotEmpty)) ...[
                     gap(7),
-                    label(
-                      i.isNegativeStock ? _invoiceUnits(w, i) : _invoiceCost(i),
-                      weight: FontWeight.w700,
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        label(
+                          i.transfer ? _transferTotal(i) : units,
+                          weight: FontWeight.w700,
+                        ),
+                        if (stage != null) badge(stage.title(w), stage.color),
+                      ],
                     ),
                   ],
                 ],
@@ -139,20 +155,23 @@ class _InvoicesState extends State<_InvoicesPage> {
               Column(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  if (!i.isNegativeStock) ...[
-                    label(_invoiceCost(i), weight: FontWeight.w700),
+                  if (i.transfer) ...[
+                    label(_transferTotal(i), weight: FontWeight.w700),
                     gap(6),
                   ],
                   label(
-                    _invoiceUnits(w, i),
-                    size: 12,
-                    color: muted,
+                    units,
+                    size: i.transfer ? 12 : 14,
+                    color: i.transfer ? muted : ink,
+                    weight: i.transfer ? FontWeight.w500 : FontWeight.w700,
                   ),
                 ],
               ),
               gap(18),
             ],
-            if (!narrow)
+            if (!narrow && stage != null)
+              badge(stage.title(w), stage.color)
+            else if (!narrow)
               ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 135),
                 child: badge(
@@ -165,7 +184,7 @@ class _InvoicesState extends State<_InvoicesPage> {
                 ),
               ),
             gap(10),
-            const Icon(Icons.chevron_right_rounded, color: muted, size: 21),
+            Icon(Icons.chevron_right_rounded, color: muted, size: 21),
           ],
         ),
       ),
@@ -184,7 +203,7 @@ class _InvoicesState extends State<_InvoicesPage> {
         ? documents
         : documents.where((i) => i.isNegativeStock == negative);
     final incomplete = book.listPartial || source.any((doc) => doc.partial);
-    final rows = source
+    final matching = source
         .where(
           (doc) =>
               doc.matches(query) &&
@@ -193,6 +212,20 @@ class _InvoicesState extends State<_InvoicesPage> {
                   (!doc.transfer && sameBrand(doc.supplier, brand))),
         )
         .toList();
+    final awaiting = transfer
+        ? matching
+              .where((doc) => _TransferStage.of(doc)?.awaitingDispatch == true)
+              .toList()
+        : const <WarehouseInvoice>[];
+    if (pendingOnly && transfer) {
+      awaiting.sort((a, b) {
+        if (a.hasInvoiceDate != b.hasInvoiceDate) {
+          return a.hasInvoiceDate ? -1 : 1;
+        }
+        return a.time.compareTo(b.time);
+      });
+    }
+    final rows = transfer && pendingOnly ? awaiting : matching;
     final brands = {
       for (final doc in source) ...[
         for (final l in doc.lines) l.brand,
@@ -309,8 +342,8 @@ class _InvoicesState extends State<_InvoicesPage> {
             if (!transfer && w.awaitingReceiptNumbers.isNotEmpty)
               Text(
                 t(
-                  'Server accepted ${w.awaitingReceiptNumbers.join(", ")}. Waiting for receipt history to update. Refresh instead of posting again.',
-                  'Сервер ${w.awaitingReceiptNumbers.join(", ")} орлогыг хүлээн авсан. Орлогын түүх шинэчлэгдэхийг хүлээж байна. Дахин бүртгэлгүй жагсаалтыг шинэчилнэ үү.',
+                  'Server accepted ${w.awaitingReceiptNumbers.join(", ")}. Receipt details or shelf balances are unconfirmed. Refresh instead of posting again.',
+                  'Сервер ${w.awaitingReceiptNumbers.join(", ")} орлогыг хүлээн авсан. Падааны мэдээлэл эсвэл тавиурын үлдэгдэл баталгаажаагүй байна. Дахин бүртгэлгүй жагсаалтыг шинэчилнэ үү.',
                 ),
                 key: const ValueKey('receipt-awaiting-history'),
                 style: txt(13, FontWeight.w600, amber),
@@ -326,8 +359,8 @@ class _InvoicesState extends State<_InvoicesPage> {
                 color: incomplete ? amber : teal,
                 lines: 2,
               ),
-              gap(10),
             ],
+            gap(10),
             if (!transfer && !negative) ...[_ReaderControls(w), gap(14)],
             _searchWithBrand(
               TextField(
@@ -367,6 +400,15 @@ class _InvoicesState extends State<_InvoicesPage> {
                 }),
               ),
             ),
+            if (transfer && (awaiting.isNotEmpty || pendingOnly)) ...[
+              gap(12),
+              _PendingDispatch(
+                w: w,
+                count: awaiting.length,
+                selected: pendingOnly,
+                onToggle: () => setState(() => pendingOnly = !pendingOnly),
+              ),
+            ],
             gap(16),
             label(
               t(
@@ -382,7 +424,7 @@ class _InvoicesState extends State<_InvoicesPage> {
               w: w,
               id: transfer ? 'transfers' : 'receipts',
               rows: rows,
-              resetKey: (query, brand, negative),
+              resetKey: (query, brand, negative, pendingOnly),
               builder: (page) => Panel(
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -396,10 +438,12 @@ class _InvoicesState extends State<_InvoicesPage> {
                           style: txt(14, FontWeight.w500, muted),
                         ),
                       ),
-                    for (final i in page) ...[
-                      if (i != page.first)
-                        const Divider(height: 1, color: line),
-                      invoice(i, narrow),
+                    for (final (index, i) in page.indexed) ...[
+                      if (index > 0) Divider(height: 1, color: line),
+                      Ink(
+                        color: index.isOdd ? lightSilver : cardSurface,
+                        child: invoice(i, narrow),
+                      ),
                     ],
                   ],
                 ),
@@ -409,6 +453,188 @@ class _InvoicesState extends State<_InvoicesPage> {
           ],
         );
       },
+    );
+  }
+}
+
+// Order status and the receiving branch's invoice are separate records.
+// Only an explicit order status can place a transfer in the dispatch queue.
+enum _TransferStage {
+  pending(Icons.schedule_rounded),
+  processing(Icons.inventory_2_outlined),
+  shipping(Icons.local_shipping_outlined),
+  delivered(Icons.check_circle_outline_rounded),
+  returned(Icons.reply_rounded),
+  unavailable(Icons.help_outline_rounded),
+  other(Icons.info_outline_rounded);
+
+  const _TransferStage(this.icon);
+  final IconData icon;
+  Color get color => switch (this) {
+    pending || processing => amber,
+    shipping => indigo,
+    delivered => teal,
+    returned => red,
+    unavailable || other => muted,
+  };
+  bool get dispatched => this == shipping || this == delivered;
+  bool get awaitingDispatch => this == pending || this == processing;
+
+  static _TransferStage? of(WarehouseInvoice doc) {
+    if (!doc.remote || !doc.transfer || !doc.showTransfer || doc.showIncoming) {
+      return null;
+    }
+    return switch (doc.status) {
+      'PENDING' => pending,
+      'PROCESSING' => processing,
+      'SHIPPING' => shipping,
+      'DELIVERED' => delivered,
+      'RETURNED' => returned,
+      // The invoice reader uses "Transfer" when an order has no status.
+      '' || 'Transfer' => unavailable,
+      _ => other,
+    };
+  }
+
+  String title(Workspace w) => switch (this) {
+    pending => w.t('Pending dispatch', 'Илгээхийг хүлээж буй'),
+    processing => w.t('Preparing in POS', 'Бэлтгэж байна'),
+    shipping => w.t('In transit', 'Хүргэлтэд гарсан'),
+    delivered => w.t('Delivered', 'Хүргэгдсэн'),
+    returned => w.t('Returned', 'Буцаагдсан'),
+    unavailable => w.t('Status unavailable', 'Төлөв байхгүй'),
+    other => w.t('Other status', 'Бусад төлөв'),
+  };
+
+  String detail(Workspace w, WarehouseInvoice doc) => switch (this) {
+    pending || processing =>
+      doc.from == w.branch
+          ? w.t(
+              'The order is saved. Dispatch it once from Warehouse, POS or Admin. Stock moves at dispatch.',
+              'Захиалга хадгалагдсан. Агуулах, POS эсвэл Админаас зөвхөн нэг удаа зарлага гаргана уу. Зарлага гаргахад үлдэгдэл шилжинэ.',
+            )
+          : w.t(
+              'Only the sending branch can dispatch this order. Refresh after dispatch to see the TR- receipt.',
+              'Зөвхөн илгээх салбар зарлага гаргана. Илгээсний дараа шинэчилж TR- орлогын падааныг шалгана уу.',
+            ),
+    shipping => w.t(
+      'The order is in transit. Check Receipts in the receiving branch for the automatic TR- invoice.',
+      'Захиалга хүргэлтэд гарсан. Хүлээн авах салбарын Орлого хэсгээс автоматаар үүссэн TR- падааныг шалгана уу.',
+    ),
+    delivered => w.t(
+      'The order is marked delivered. POS allows edits only for returned orders in the sending branch.',
+      'Захиалгыг хүргэгдсэн гэж тэмдэглэсэн. Зөвхөн буцаагдсан захиалгыг илгээсэн салбараас засаж болно.',
+    ),
+    returned =>
+      doc.from == w.branch
+          ? w.t(
+              'Review the returned order before editing it.',
+              'Буцаагдсан захиалгыг засахын өмнө шалгана уу.',
+            )
+          : w.t(
+              'To edit this returned transfer, switch to the sending branch.',
+              'Буцаагдсан шилжүүлгийг засахын тулд илгээсэн салбарыг сонгоно уу.',
+            ),
+    unavailable => w.t(
+      'The server sent no order status. Refresh invoices or check this order in Admin before taking action.',
+      'Серверээс захиалгын төлөв ирээгүй. Падаанаа шинэчлэх эсвэл Админ дээр захиалгыг шалгана уу.',
+    ),
+    other => w.t(
+      'Admin reports “${doc.status}”. Check that order in Admin to confirm its shipping status.',
+      'Админ дээр “${doc.status}” төлөвтэй байна. Илгээлтийн мэдээллийг Админ дээр шалгана уу.',
+    ),
+  };
+
+  Widget notice(Workspace w, WarehouseInvoice doc) => Container(
+    key: ValueKey('transfer-status-$name'),
+    padding: const EdgeInsets.all(13),
+    decoration: BoxDecoration(
+      color: color.withValues(alpha: .06),
+      borderRadius: radius(12),
+      border: Border.all(color: color.withValues(alpha: .23)),
+    ),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, color: color, size: 21),
+        gap(10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title(w), style: txt(14, FontWeight.w800, color)),
+              gap(4),
+              Text(detail(w, doc), style: txt(13, FontWeight.w500, ink)),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+class _PendingDispatch extends StatelessWidget {
+  const _PendingDispatch({
+    required this.w,
+    required this.count,
+    required this.selected,
+    required this.onToggle,
+  });
+  final Workspace w;
+  final int count;
+  final bool selected;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final action = TextButton(
+      key: const ValueKey('transfer-filter-pending'),
+      onPressed: onToggle,
+      child: Text(
+        selected
+            ? w.t('Show all', 'Бүгдийг харах')
+            : w.t('Show pending', 'Хүлээгдэж буйг харах'),
+      ),
+    );
+    return Panel(
+      LayoutBuilder(
+        builder: (_, box) {
+          final narrow = box.maxWidth < 480;
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              tileIcon(_TransferStage.pending.icon, amber, size: 34),
+              gap(12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      w.t(
+                        '$count pending dispatch',
+                        'Илгээхийг хүлээж буй · $count',
+                      ),
+                      style: txt(14, FontWeight.w800, amber),
+                    ),
+                    gap(3),
+                    Text(
+                      w.t(
+                        'Open the order at the sending branch to review and dispatch it.',
+                        'Илгээх салбараас захиалгыг нээж шалгаад зарлага гаргана уу.',
+                      ),
+                      style: txt(13, FontWeight.w500, muted),
+                    ),
+                    if (narrow) action,
+                  ],
+                ),
+              ),
+              if (!narrow) ...[gap(12), action],
+            ],
+          );
+        },
+      ),
+      pad: 14,
+      corners: radius(12),
     );
   }
 }
@@ -450,15 +676,17 @@ class _InvoiceDisplay {
         : i.supplier;
   }
 
-  String status(WarehouseInvoice i) => i.isNegativeStock
-      ? t('Negative stock', 'Сөрөг үлдэгдэл')
-      : switch (i.status) {
-          'RETURNED' => t('Returned', 'Буцаагдсан'),
-          'DELIVERED' => t('Delivered', 'Хүргэгдсэн'),
-          'Received' => t('Received', 'Хүлээн авсан'),
-          'Transferred' => t('Transferred', 'Шилжүүлсэн'),
-          _ => i.status,
-        };
+  String status(WarehouseInvoice i) =>
+      _TransferStage.of(i)?.title(w) ??
+      (i.isNegativeStock
+          ? t('Negative stock', 'Сөрөг үлдэгдэл')
+          : switch (i.status) {
+              'RETURNED' => t('Returned', 'Буцаагдсан'),
+              'DELIVERED' => t('Delivered', 'Хүргэгдсэн'),
+              'Received' => t('Received', 'Хүлээн авсан'),
+              'Transferred' => t('Transferred', 'Шилжүүлсэн'),
+              _ => i.status,
+            });
   void show(WarehouseInvoice i) {
     showDialog<void>(
       context: context,
@@ -488,12 +716,7 @@ String _invoiceMagnitude(num n) => n == n.truncate()
     ? nf.format(n)
     : NumberFormat('#,##0.########', 'en_US').format(n);
 
-String _invoiceCost(WarehouseInvoice doc) {
-  if (doc.priceUnavailable) return '— MNT';
-  if (doc.transfer || doc.lines.isEmpty) return cash(doc.total);
-  final total = doc.lines.fold<num>(
-    0,
-    (n, l) => n + (l.originalQuantity ?? l.quantity) * (l.unitCost ?? l.price),
-  );
-  return '${_invoiceMagnitude(total)} MNT';
+String _transferTotal(WarehouseInvoice doc) {
+  assert(doc.transfer);
+  return doc.priceUnavailable ? '— MNT' : cash(doc.total);
 }

@@ -84,6 +84,7 @@ void main() {
       addTearDown(t.view.resetPhysicalSize);
       final requests = <String>[];
       final auth = <String?>[];
+      int? countWhenExpired;
       final client = MockClient((req) async {
         requests.add(req.url.path);
         auth.add(req.headers['Authorization']);
@@ -94,6 +95,9 @@ void main() {
           );
         }
         if (req.url.path.endsWith('/in-invoice/list')) {
+          // Independent reads may already be in flight when the 401 arrives.
+          await Future<void>.delayed(Duration.zero);
+          countWhenExpired = requests.length;
           return http.Response('Session expired', 401);
         }
         if (req.url.path.endsWith('/warehouse/locations')) {
@@ -121,7 +125,12 @@ void main() {
         reason: w.onlineError,
       );
       expect(auth, everyElement('Bearer mock-expired'));
-      expect(requests.last, '/admin/api/v1/in-invoice/list');
+      expect(countWhenExpired, isNotNull);
+      expect(requests.length, countWhenExpired);
+      expect(
+        requests,
+        isNot(contains('/admin/api/v1/in-invoice/stock-detail/list')),
+      );
       expect(w.session, isNull);
       expect(w.invoices.hasRemote, isFalse);
       expect(w.invoices.incoming(w.branch), hasLength(originalCount));

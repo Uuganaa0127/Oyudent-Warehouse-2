@@ -101,9 +101,14 @@ void main() {
       await scan(v.barcode);
       expect(find.textContaining('×  2'), findsOneWidget);
       await t.enterText(k('invoice-number'), 'SC-001');
-      await t.enterText(k('receipt-gross-0'), '1100');
+      expect(k('receipt-cost-0'), findsNothing);
+      expect(k('receipt-gross-0'), findsNothing);
+      await t.enterText(k('receipt-sale-gross-0'), '1100');
       await t.pumpAndSettle();
-      expect(t.widget<TextField>(k('receipt-cost-0')).controller!.text, '1000');
+      expect(
+        t.widget<TextField>(k('receipt-sale-cost-0')).controller!.text,
+        '1000',
+      );
       await tap(t, k('shelf-0'));
       await t.enterText(k('search-shelf'), 'A-01');
       await t.pumpAndSettle();
@@ -112,10 +117,12 @@ void main() {
       final row = w.items.singleWhere((i) => i.ref == v.ref);
       expect(row.lot, code);
       expect(row.qty, 2);
-      expect(row.price, 1000);
+      expect(row.price, 0);
+      expect(row.lotSaleNet, 1000);
       expect(row.shelf, 'A-01');
       await tap(t, find.text('Print label'));
-      await tap(t, k('encode-lot'));
+      expect(t.widget<ChoiceChip>(k('encode-lot')).selected, isTrue);
+      expect(find.text(code), findsOneWidget);
       expect(k('barcode-art'), findsOneWidget);
     },
   );

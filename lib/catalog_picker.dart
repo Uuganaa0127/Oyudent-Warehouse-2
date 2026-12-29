@@ -64,7 +64,7 @@ class _CatalogPicker extends StatelessWidget {
           decoration: InputDecoration(
             labelText: title,
             floatingLabelBehavior: FloatingLabelBehavior.always,
-            suffixIcon: const Icon(
+            suffixIcon: Icon(
               Icons.keyboard_arrow_down_rounded,
               size: 20,
               color: muted,
@@ -197,7 +197,7 @@ class _CatalogMenuState extends State<_CatalogMenu> {
           child: Row(
             children: [
               if (option == null) ...[
-                const Icon(Icons.add_rounded, size: 18, color: indigo),
+                Icon(Icons.add_rounded, size: 18, color: indigo),
                 gap(8),
               ],
               Expanded(
@@ -210,7 +210,7 @@ class _CatalogMenuState extends State<_CatalogMenu> {
                 ),
               ),
               if (selected)
-                const Icon(Icons.check_rounded, size: 19, color: indigo),
+                Icon(Icons.check_rounded, size: 19, color: indigo),
             ],
           ),
         ),
@@ -230,10 +230,10 @@ class _CatalogMenuState extends State<_CatalogMenu> {
       child: Material(
         elevation: 6,
         shadowColor: ink.withValues(alpha: .14),
-        color: white,
+        color: cardSurface,
         clipBehavior: Clip.antiAlias,
         shape: RoundedRectangleBorder(
-          side: const BorderSide(color: line),
+          side: BorderSide(color: line),
           borderRadius: radius(14),
         ),
         child: Column(
@@ -269,7 +269,7 @@ class _CatalogMenuState extends State<_CatalogMenu> {
                   hintStyle: txt(14, FontWeight.w400, muted),
                   contentPadding: const EdgeInsets.symmetric(vertical: 13),
                   prefixIcon: field.scanner == null
-                      ? const Icon(
+                      ? Icon(
                           Icons.search_rounded,
                           size: 20,
                           color: indigo,
@@ -345,7 +345,7 @@ class _CatalogMenuState extends State<_CatalogMenu> {
               ),
             ),
             if ((canCreate || canAdd) && maxHeight >= 180) ...[
-              if (results.isNotEmpty) const Divider(height: 1, color: line),
+              if (results.isNotEmpty) Divider(height: 1, color: line),
               Padding(
                 padding: const EdgeInsets.fromLTRB(6, 3, 6, 6),
                 child: SizedBox(
@@ -357,7 +357,7 @@ class _CatalogMenuState extends State<_CatalogMenu> {
             if (field.value.isNotEmpty &&
                 typed.isEmpty &&
                 maxHeight >= (canAdd ? 218 : 165)) ...[
-              const Divider(height: 1, color: line),
+              Divider(height: 1, color: line),
               TextButton.icon(
                 key: ValueKey('clear-${field.id}'),
                 icon: const Icon(Icons.remove_circle_outline, size: 17),

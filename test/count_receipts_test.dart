@@ -108,6 +108,8 @@ void main() {
         t.widget<TextFormField>(_key('edit-receipt-$name-26')).initialValue!;
     expect(value('lot'), 'LOT-101');
     expect(value('quantity'), '8');
+    expect(_key('edit-receipt-cost-26'), findsNothing);
+    expect(find.textContaining('Unit cost'), findsNothing);
     expect(value('net'), '500');
     expect(value('gross'), '550');
     expect(value('expiry'), '2030-10-20');
@@ -139,7 +141,15 @@ void main() {
       final item = w.items.single;
       await _tap(t, _key('count-receive-${item.spec.id}'));
       expect(_key('post-invoice'), findsOneWidget);
-      for (final title in ['Lot number', 'Expiry', 'Sale excl. VAT']) {
+      expect(_key('receipt-cost-0'), findsNothing);
+      expect(_key('receipt-gross-0'), findsNothing);
+      expect(find.textContaining('Cost excl. VAT'), findsNothing);
+      expect(find.textContaining('Cost incl. VAT'), findsNothing);
+      for (final title in [
+        'Lot number',
+        'Expiry',
+        'Sale excl. VAT',
+      ]) {
         expect(
           find.byWidgetPredicate(
             (field) =>

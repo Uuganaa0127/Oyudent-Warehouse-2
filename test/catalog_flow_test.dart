@@ -499,6 +499,10 @@ void main() {
       expect(key('add-code'), findsNothing);
       expect(key('add-en'), findsOneWidget);
       await enter(t, 'name', 'Demo Tips');
+      expect(
+        t.widget<TextField>(key('add-barcode')).decoration!.labelText,
+        'Lot number',
+      );
       String read(String id) =>
           t.widget<TextField>(key('add-$id')).controller!.text;
       await tap(t, key('auto-ref'));
@@ -678,6 +682,10 @@ void main() {
     w.notifyListeners();
     await t.pumpAndSettle();
     await tap(t, find.text('Бараа нэмэх'));
+    expect(
+      t.widget<TextField>(key('add-barcode')).decoration!.labelText,
+      'Цувралын дугаар',
+    );
     await search(t, 'country', 'US');
     t.view.viewInsets = const FakeViewPadding(bottom: 330);
     addTearDown(t.view.resetViewInsets);

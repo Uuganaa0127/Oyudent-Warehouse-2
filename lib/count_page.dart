@@ -65,6 +65,7 @@ enum _CountFilter { all, unchecked, variance, unplaced }
 class _LotTotals {
   int received = 0;
   Movement? last;
+  CountEntry? staged;
   void observe(Movement m) {
     if (m.type == ActionType.count) {
       last ??= m; // StockBook stores movements newest first.
@@ -159,6 +160,47 @@ class _StockCountState extends State<StockCountPage> {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  Future<void> refreshCount() async {
+    if (finishing || w.sending || w.onlineBusy) return;
+    final owner = w.session, branch = w.branch, site = w.branchIds[branch];
+    await w.refreshOnline();
+    if (!mounted ||
+        w.session != owner ||
+        w.branch != branch ||
+        w.branchIds[branch] != site ||
+        w.onlineBusy ||
+        w.onlineError.isNotEmpty ||
+        w.remote?.stockAvailable != true) {
+      return;
+    }
+    final source = w.remote!;
+    final last = lastInvoice;
+    if (last != null &&
+        last.awaiting &&
+        last.branch == branch &&
+        last.batch == w.counts) {
+      try {
+        final reports = await source.api.counts(source.scope);
+        if (!mounted || w.session != owner || w.remote != source) return;
+        updateFromReports(reports);
+      } on InvoiceSignInExpired {
+        if (mounted && w.session == owner) w.signOut();
+        return;
+      } on Exception {
+        if (mounted && w.session == owner && w.remote == source) {
+          notify(
+            t(
+              'Stock refreshed. Could not check the count status.',
+              'Үлдэгдлийг шинэчилсэн. Тооллогын төлөв шалгаж чадсангүй.',
+            ),
+          );
+        }
+        return;
+      }
+    }
+    _warehouseSuccess(context, t('Stock refreshed.', 'Үлдэгдлийг шинэчиллээ.'));
   }
 
   String get requestKey => 'productrequest:${w.branch.name}';
@@ -302,39 +344,68 @@ class _StockCountState extends State<StockCountPage> {
       return;
     }
     w.saveDraft(key, null);
-    final now = DateTime.now();
-    w.requests.insert(
-      0,
-      ProductRequest(
-        id: newRecordId(),
-        name: name.trim(),
-        note: note.trim(),
-        branch: branch,
-        photos: photos,
-        time: now,
-      ),
+    final request = ProductRequest(
+      id: newRecordId(),
+      name: name.trim(),
+      note: note.trim(),
+      branch: branch,
+      photos: photos,
+      time: DateTime.now(),
     );
+    w.requests.insert(0, request);
     w.commit();
-    unawaited(w.syncInbox());
-    notify(
-      t(
-        'Request saved in Add product for ${w.branchName}.',
-        '${w.branchName} салбарын бараа бүртгэлд хүсэлт хадгаллаа.',
-      ),
+    final session = w.session, site = w.branchIds[branch];
+    await w.syncInbox();
+    if (!mounted ||
+        session != w.session ||
+        w.branch != branch ||
+        site != w.branchIds[branch]) {
+      return;
+    }
+    if (w.connected && !request.sent) {
+      notify(
+        t(
+          'Request saved on this PC. Refresh to retry sending.',
+          'Хүсэлт энэ компьютерт хадгалагдлаа. Шинэчилж дахин илгээнэ үү.',
+        ),
+      );
+      return;
+    }
+    _warehouseSuccess(
+      context,
+      request.sent
+          ? t('Product request sent.', 'Барааны хүсэлтийг илгээлээ.')
+          : t(
+              'Request saved in Add product for ${w.branchName}.',
+              '${w.branchName} салбарын бараа бүртгэлд хүсэлт хадгаллаа.',
+            ),
     );
   }
 
   CountRequest? get pending => w.connected ? null : w.counts.pending(w.branch);
   List<CountEntry> get draft => w.counts.draft(w.branch);
   String? countError;
-  bool expanded = false;
+  bool expanded = false, finishing = false;
+  ({
+    CountBatches batch,
+    Branch branch,
+    String? number,
+    String status,
+    bool awaiting,
+  })?
+  lastInvoice;
 
   Future<void> chooseLot(Variant v) async {
     final chosen = await _chooseCountLot(context, w, v);
     if (mounted && chosen != null) await open(v, chosen);
   }
 
-  Future<void> open(Variant v, [Item? item, CountEntry? entry]) async {
+  Future<void> open(
+    Variant v, [
+    Item? item,
+    CountEntry? entry,
+    String? lockedShelf,
+  ]) async {
     if (w.connected &&
         (item == null || (w.remote?.stockId(item) ?? '').isEmpty)) {
       notify(
@@ -367,7 +438,7 @@ class _StockCountState extends State<StockCountPage> {
           final line = current == null
               ? entry
               : draft.where((e) => e.itemId == current.id).firstOrNull;
-          if (current != null) {
+          if (current != null && lockedShelf == null) {
             for (final m in w.log.where((m) => m.itemId == current.id)) {
               totals.observe(m);
             }
@@ -379,7 +450,8 @@ class _StockCountState extends State<StockCountPage> {
             item: current,
             totals: totals,
             entry: line,
-            onSwitch: current == null
+            lockedShelf: lockedShelf,
+            onSwitch: current == null || lockedShelf != null
                 ? null
                 : () async {
                     final next = await _chooseCountLot(
@@ -403,15 +475,11 @@ class _StockCountState extends State<StockCountPage> {
     setState(() {
       if (saved == null) return;
       countError = null;
+      lastInvoice = null;
       filter = _CountFilter.all;
       recent = saved.itemId;
       search.clear();
     });
-    if (saved != null) {
-      notify(
-        '${t('Added to draft', 'Ноорогт хадгаллаа')}  ·  ${saved.shelf}  ·  ${qtySigned(saved.delta)}',
-      );
-    }
   }
 
   void editEntry(String variantId, String? itemId, String? lineId) {
@@ -429,15 +497,24 @@ class _StockCountState extends State<StockCountPage> {
     open(spec, item, draft.where((e) => e.id == lineId).firstOrNull);
   }
 
-  void act(void Function(Workspace) action, String done) {
+  void act(void Function(Workspace) action, [String? done]) {
     try {
       action(w);
       setState(() {
         countError = null;
         expanded = false;
+        recent = null;
+        lastInvoice = done == null
+            ? null
+            : (
+                batch: w.counts,
+                branch: w.branch,
+                number: null,
+                status: done,
+                awaiting: false,
+              );
       });
       w.commit();
-      notify(done);
     } on StateError catch (e) {
       setState(() => countError = e.message);
     }
@@ -452,94 +529,64 @@ class _StockCountState extends State<StockCountPage> {
       ? '${shelfLabel(entry.previousShelf)} → ${entry.shelf}'
       : shelfLabel(entry.shelf);
 
-  Widget countLine(CountEntry e, {bool editable = false}) {
-    final info = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        label(e.name, weight: FontWeight.w700, lines: 2),
-        gap(4),
-        Text(
-          [
-            e.ref,
-            shelfChange(e),
-            'LOT ${e.reportLot.isEmpty ? '—' : e.reportLot}',
-            t(
-              'Expiry ${e.reportExpiry.isEmpty ? '—' : e.reportExpiry}',
-              'Дуусах хугацаа ${e.reportExpiry.isEmpty ? '—' : e.reportExpiry}',
-            ),
-          ].join('  ·  '),
-          style: txt(12, FontWeight.w500, muted),
-        ),
-        if (e.netPrice != null)
-          Text(
-            '${t("Sale excl. VAT", "НӨАТ-гүй үнэ")}  ${_invoiceMagnitude(e.netPrice!)} MNT',
-            style: txt(13, FontWeight.w600, ink),
+  Widget countLine(CountEntry e, {bool editable = false}) => _CountInvoiceLine(
+    w,
+    e,
+    edit: !editable ? null : () => editEntry(e.variantId, e.itemId, e.id),
+    remove: !editable
+        ? null
+        : () {
+            w.counts.remove(w.branch, e.id);
+            w.saveDraft('count:${w.branch.name}:${e.id}', null);
+            setState(() => countError = null);
+            w.commit();
+          },
+  );
+
+  bool get hasOpenCount =>
+      w.drafts.keys.any((k) => k.startsWith('count:${w.branch.name}:'));
+
+  Future<void> finishCount() async {
+    if (finishing || w.sending || hasOpenCount || pending != null) return;
+    final batch = w.counts, owner = w.session, branch = w.branch;
+    final snapshot = batch.draft(branch);
+    if (snapshot.isEmpty) return;
+    setState(() => finishing = true);
+    try {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (_) => _FinishCount(w, snapshot),
+      );
+      if (!mounted || confirmed != true) return;
+      // A report must contain exactly the branch and rows that were reviewed.
+      if (w.session != owner ||
+          w.branch != branch ||
+          w.counts != batch ||
+          hasOpenCount ||
+          !listEquals(snapshot, batch.draft(branch))) {
+        setState(
+          () => countError = t(
+            'The count changed. Review the current session again.',
+            'Тооллого өөрчлөгдлөө. Одоогийн тооллогыг дахин шалгана уу.',
           ),
-        if (e.detailsChanged)
-          Text(
-            t(
-              'Reported difference · Receipt unchanged',
-              'Тайлангийн зөрүү · Падаан өөрчлөгдөөгүй',
-            ),
-            style: txt(12, FontWeight.w600, amber),
-          ),
-        gap(4),
-        Text(
-          '${nf.format(e.before)}  →  ${nf.format(e.quantity)}   (${qtySigned(e.delta)})',
-          style: txt(
-            15,
-            FontWeight.w700,
-            e.delta < 0
-                ? red
-                : e.delta > 0
-                ? indigo
-                : teal,
-          ),
-        ),
-        gap(3),
-        Text(
-          '${t("Min.", "Доод")} ${e.minimum}  ·  ${t('Cost', 'Өртөг')} ${cash(e.price)}  ·  ${stamp(e.time)}',
-          style: txt(12, FontWeight.w400, muted),
-        ),
-        if (e.note.isNotEmpty) Text(e.note, style: txt(13, FontWeight.w400)),
-      ],
-    );
-    return Column(
-      children: [
-        const Divider(height: 18, color: line),
-        Row(
-          children: [
-            Expanded(child: info),
-            if (editable) ...[
-              IconButton(
-                key: ValueKey('edit-count-${e.id}'),
-                tooltip: t('Edit', 'Засах'),
-                onPressed: () => editEntry(e.variantId, e.itemId, e.id),
-                icon: const Icon(Icons.edit_outlined, size: 18, color: indigo),
-              ),
-              IconButton(
-                key: ValueKey('remove-count-${e.id}'),
-                tooltip: t('Remove', 'Хасах'),
-                onPressed: () {
-                  w.counts.remove(w.branch, e.id);
-                  w.saveDraft('count:${w.branch.name}:${e.id}', null);
-                  setState(() => countError = null);
-                  w.commit();
-                },
-                icon: const Icon(Icons.delete_outline, size: 19, color: muted),
-              ),
-            ],
-          ],
-        ),
-      ],
-    );
+        );
+        return;
+      }
+      if (w.connected) {
+        await submitOnline(snapshot);
+      } else {
+        act(batch.submit);
+      }
+    } finally {
+      if (mounted) setState(() => finishing = false);
+    }
   }
 
-  Future<void> submitOnline() async {
+  Future<void> submitOnline(List<CountEntry> snapshot) async {
     final batch = w.counts, branch = w.branch, session = w.session;
     if (w.sending) return;
-    final snapshot = batch.draft(branch);
-    String? report;
+    late String report;
+    bool verified = false;
     setState(() => countError = null);
     try {
       final rows = batch.serverRows(w);
@@ -547,43 +594,139 @@ class _StockCountState extends State<StockCountPage> {
         context,
         w,
         (api, scope) async {
+          if (w.session != session ||
+              w.branch != branch ||
+              w.counts != batch ||
+              !listEquals(snapshot, batch.draft(branch))) {
+            throw _refreshNeeded;
+          }
           final response = await api.submitCount(scope, rows);
           report = response['data']['id'].toString();
           if (w.session != session || w.counts != batch) return;
-          for (final entry in snapshot) {
-            if (batch.draft(branch).contains(entry)) {
-              batch.remove(branch, entry.id);
-            }
-          }
+          // The server already assigned this invoice an ID. Never offer a
+          // second send just because its readback failed.
+          batch.acknowledge(branch, snapshot);
           w.commit();
+          // Even one stock line may carry different counts on several shelves.
+          try {
+            final received = await api.counts(scope, id: report);
+            verified = CountBatches.matchesReport(rows, received, scope);
+          } on InvoiceSignInExpired {
+            rethrow;
+          } catch (_) {
+            verified = false;
+          }
         },
         refresh: false,
         onFailure: (message) {
           if (mounted) setState(() => countError = message);
         },
       );
-      if (!mounted || !ok) return;
+      if (!mounted || !ok || w.counts != batch) return;
+      if (verified) {
+        _warehouseSuccess(
+          context,
+          t(
+            'Count #$report sent for approval.',
+            '#$report тооллогыг батлуулахаар илгээлээ.',
+          ),
+        );
+      }
       setState(() {
         expanded = false;
-        countError = null;
+        recent = null;
+        lastInvoice = (
+          batch: batch,
+          branch: branch,
+          number: report,
+          awaiting: true,
+          status: verified
+              ? t('Sent for approval', 'Батлуулахаар илгээсэн')
+              : t('Sent · Check details', 'Илгээсэн · Мэдээллийг шалгана уу'),
+        );
+        countError = verified
+            ? null
+            : t(
+                'Could not verify every line or receipt change. Check Count history before approval. Do not resubmit.',
+                'Бүх мөр болон падааны засварыг баталгаажуулж чадсангүй. Батлахаас өмнө тооллогын түүхийг шалгана уу. Дахин бүү илгээгээрэй.',
+              );
       });
-      notify(
-        t(
-          'Count #$report sent for approval.',
-          '#$report тооллогыг батлуулахаар илгээлээ.',
-        ),
-      );
     } on StateError catch (e) {
       if (mounted) setState(() => countError = e.message);
     }
   }
 
-  Future<void> history() {
+  // A server approval confirms the count only. Never overwrite an explicit
+  // local "Sync needed" result while receipt or shelf changes are pending.
+  void updateFromReports(List<WarehouseApiRow> reports) {
+    final last = lastInvoice;
+    if (last == null || !last.awaiting || last.number == null) return;
+    final current = reports
+        .where((r) => r['id']?.toString() == last.number)
+        .singleOrNull;
+    final status = switch (current?['status']) {
+      'approved' => t('Approved', 'Баталсан'),
+      'rejected' => t('Rejected', 'Татгалзсан'),
+      _ => null,
+    };
+    if (status != null) setDecision(last.number!, status);
+  }
+
+  void setDecision(String id, String status) {
+    final last = lastInvoice;
+    if (!mounted ||
+        last == null ||
+        last.number != id ||
+        last.batch != w.counts ||
+        last.branch != w.branch) {
+      return;
+    }
+    setState(() {
+      lastInvoice = (
+        batch: last.batch,
+        branch: last.branch,
+        number: id,
+        status: status,
+        awaiting: false,
+      );
+      countError = null;
+    });
+  }
+
+  Future<void> history({bool review = false}) {
     if (w.connected) {
       if (w.remote == null) return Future.value();
       return showDialog<void>(
         context: context,
-        builder: (_) => _ServerCountHistory(w),
+        builder: (_) => _ServerCountHistory(
+          w,
+          review: review,
+          onStatus: setDecision,
+          onReports: updateFromReports,
+          onReplacement: (id, verified) {
+            if (!mounted) return;
+            setState(() {
+              lastInvoice = (
+                batch: w.counts,
+                branch: w.branch,
+                number: id,
+                awaiting: true,
+                status: verified
+                    ? t('Sent for approval', 'Батлуулахаар илгээсэн')
+                    : t(
+                        'Sent · Check details',
+                        'Илгээсэн · Мэдээллийг шалгана уу',
+                      ),
+              );
+              countError = verified
+                  ? null
+                  : t(
+                      'Check count #$id in history. Do not resubmit.',
+                      '#$id тооллогыг түүхээс шалгана уу. Дахин бүү илгээгээрэй.',
+                    );
+            });
+          },
+        ),
       );
     }
     final records = w.counts.history(w.branch);
@@ -591,6 +734,7 @@ class _StockCountState extends State<StockCountPage> {
       context: context,
       builder: (_) => _Sheet(
         title: t('Count history', 'Тооллогын түүх'),
+        maxWidth: 760,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -616,7 +760,7 @@ class _StockCountState extends State<StockCountPage> {
                   style: txt(14, FontWeight.w700, r.approved! ? teal : red),
                 ),
                 subtitle: Text(
-                  '${stamp(r.reviewed!)}  ·  ${r.entries.length} ${t("lots", "цуврал")}',
+                  '${stamp(r.reviewed!)}  ·  ${r.entries.length} ${t("lines", "мөр")}',
                   style: txt(12, FontWeight.w500, muted),
                 ),
                 children: [
@@ -625,6 +769,8 @@ class _StockCountState extends State<StockCountPage> {
                     size: 12,
                     color: muted,
                   ),
+                  gap(8),
+                  _CountTotals.entries(w, r.entries),
                   _countRows(
                     w,
                     'count-history-${r.id}',
@@ -647,59 +793,112 @@ class _StockCountState extends State<StockCountPage> {
     final unfinished = w.drafts.entries
         .where((e) => e.key.startsWith('count:${w.branch.name}:'))
         .toList();
-    final diff = lines
-        .where((e) => e.delta != 0 || e.shelfChanged || e.detailsChanged)
-        .length;
-    final title = request == null
-        ? t('Draft count', 'Тооллогын ноорог')
-        : '${request.id}  ·  ${t("Awaiting approval", "Зөвшөөрөл хүлээж байна")}';
+    final canReview =
+        w.connected &&
+        w.remote != null &&
+        w.session != null &&
+        CountAccess.fromUser(w.session!.access) != CountAccess.none;
+    final last = lastInvoice;
+    final completed =
+        last != null && last.batch == w.counts && last.branch == w.branch;
+    final title = request != null
+        ? '${t("Count invoice", "Тооллогын падаан")} ${request.id}'
+        : completed && last.number != null
+        ? '${t("Count invoice", "Тооллогын падаан")} #${last.number}'
+        : t('Count session', 'Одоогийн тооллого');
     return Panel(
       Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Wrap(
-            spacing: 10,
+            spacing: 12,
             runSpacing: 4,
             alignment: WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              label(
-                title,
-                weight: FontWeight.w700,
-                size: 16,
-                color: request == null ? ink : indigo,
-                lines: 2,
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    decoration: BoxDecoration(
+                      color: soft,
+                      borderRadius: radius(10),
+                    ),
+                    padding: const EdgeInsets.all(9),
+                    child: Icon(
+                      completed && lines.isEmpty
+                          ? Icons.task_alt_rounded
+                          : Icons.assignment_outlined,
+                      color: completed && lines.isEmpty ? teal : indigo,
+                      size: 21,
+                    ),
+                  ),
+                  gap(10),
+                  Flexible(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        label(
+                          title,
+                          weight: FontWeight.w800,
+                          size: 17,
+                          lines: 2,
+                        ),
+                        gap(3),
+                        Text(
+                          request != null
+                              ? '${t("Awaiting approval", "Зөвшөөрөл хүлээж байна")}  ·  ${stamp(request.submitted)}'
+                              : completed
+                              ? '${w.branchName}  ·  ${last.status}'
+                              : lines.isEmpty
+                              ? w.branchName
+                              : _countSummary(w, lines),
+                          style: txt(
+                            12,
+                            FontWeight.w600,
+                            completed ? teal : muted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
-              TextButton.icon(
-                key: const ValueKey('count-history'),
-                onPressed: history,
-                icon: const Icon(Icons.history_rounded, size: 18),
-                label: Text(t('Count history', 'Тооллогын түүх')),
+              Wrap(
+                spacing: 4,
+                runSpacing: 4,
+                children: [
+                  TextButton.icon(
+                    key: const ValueKey('count-history'),
+                    onPressed: () => history(),
+                    icon: const Icon(Icons.history_rounded, size: 18),
+                    label: Text(t('Count history', 'Тооллогын түүх')),
+                  ),
+                  if (canReview)
+                    OutlinedButton.icon(
+                      key: const ValueKey('review-count-invoices'),
+                      icon: const Icon(Icons.fact_check_outlined, size: 18),
+                      onPressed: () => history(review: true),
+                      label: Text(t('Review invoices', 'Падаан хянах')),
+                    ),
+                ],
               ),
             ],
           ),
-          Text(
-            [
-              w.branchName,
-              if (request != null) stamp(request.submitted),
-              '${lines.length} ${t("lots", "цуврал")}',
-              '$diff ${t("differences", "зөрүү")}',
-            ].join('  ·  '),
-            style: txt(13, FontWeight.w600, muted),
-          ),
-          gap(6),
-          Text(
-            request == null
-                ? t(
-                    'When counting is complete, submit all lots for approval. Stock stays unchanged until approval.',
-                    'Тоолж дуусаад бүх цувралыг батлуулахаар илгээнэ үү. Зөвшөөрсний дараа үлдэгдэл шинэчлэгдэнэ.',
-                  )
-                : t(
-                    'Approve to update all listed lots. Reject to return the count for correction.',
-                    'Зөвшөөрвөл бүх мөрийн үлдэгдэл шинэчлэгдэнэ. Татгалзвал засахаар ноорогт буцна.',
-                  ),
-            style: txt(13, FontWeight.w400, muted),
-          ),
+          if (lines.isNotEmpty) ...[
+            gap(12),
+            _CountTotals.entries(w, lines),
+          ] else ...[
+            gap(8),
+            Text(
+              t(
+                'Scan a lot number or select a product. Finish the count to send all lines for one approval.',
+                'Цувралын дугаар уншуулах эсвэл бараа сонгож тооллогоо эхлүүлнэ үү. Дуусахад бүх мөрийг нэг падаанаар илгээнэ.',
+              ),
+              style: txt(13, FontWeight.w400, muted),
+            ),
+          ],
           if (unfinished.isNotEmpty)
             Text(
               t(
@@ -749,51 +948,57 @@ class _StockCountState extends State<StockCountPage> {
             _countRows(
               w,
               'count-draft',
-              expanded ? lines : lines.take(3).toList(),
+              expanded || request != null ? lines : lines.take(1).toList(),
               (e) => countLine(e, editable: request == null),
             ),
-          if (lines.length > 3)
-            TextButton(
-              onPressed: () => setState(() => expanded = !expanded),
-              child: Text(
-                expanded
-                    ? t('Show less', 'Хураах')
-                    : t(
-                        'Review all ${lines.length} lots',
-                        'Бүх ${lines.length} цувралыг харах',
-                      ),
-              ),
-            ),
+
           if (countError != null)
             Padding(
               padding: const EdgeInsets.only(top: 10),
               child: Text(countError!, style: txt(13, FontWeight.w600, red)),
             ),
           if (lines.isNotEmpty) ...[
-            gap(12),
+            Divider(height: 1, color: line),
+            gap(10),
             Wrap(
-              alignment: WrapAlignment.end,
-              spacing: 8,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 10,
               runSpacing: 8,
               children: [
+                if (request == null && lines.length > 1)
+                  TextButton.icon(
+                    key: const ValueKey('toggle-count-lines'),
+                    icon: Icon(
+                      expanded ? Icons.expand_less : Icons.expand_more,
+                      size: 18,
+                    ),
+                    onPressed: () => setState(() => expanded = !expanded),
+                    label: Text(
+                      expanded
+                          ? t('Show less', 'Хураах')
+                          : t(
+                              'Show all ${lines.length} lines',
+                              'Бүх ${lines.length} мөрийг харах',
+                            ),
+                    ),
+                  )
+                else if (request == null)
+                  Text(
+                    t(
+                      'Add more products or review this invoice.',
+                      'Бараа нэмж эсвэл падаанаа шалгана уу.',
+                    ),
+                    style: txt(13, FontWeight.w500, muted),
+                  ),
                 if (request == null)
                   FilledButton.icon(
-                    key: const ValueKey('submit-count'),
-                    icon: const Icon(Icons.send_outlined, size: 18),
-                    onPressed: unfinished.isNotEmpty
+                    key: const ValueKey('finish-count'),
+                    icon: const Icon(Icons.fact_check_outlined, size: 18),
+                    onPressed: unfinished.isNotEmpty || finishing || w.sending
                         ? null
-                        : w.connected
-                        ? submitOnline
-                        : () => act(
-                            w.counts.submit,
-                            t(
-                              'Count sent for approval.',
-                              'Тооллогыг батлуулахаар илгээлээ.',
-                            ),
-                          ),
-                    label: Text(
-                      t('Request approval', 'Батлуулах хүсэлт илгээх'),
-                    ),
+                        : finishCount,
+                    label: Text(t('Finish count', 'Тооллого дуусгах')),
                   )
                 else ...[
                   OutlinedButton(
@@ -814,7 +1019,7 @@ class _StockCountState extends State<StockCountPage> {
                         'Тооллогыг баталж үлдэгдлийг шинэчиллээ.',
                       ),
                     ),
-                    label: Text(t('Approve count', 'Тооллого батлах')),
+                    label: Text(t('Approve invoice', 'Падаан батлах')),
                   ),
                 ],
               ],
@@ -863,10 +1068,6 @@ class _StockCountState extends State<StockCountPage> {
   }
 
   List<_CountProduct> catalog(Map<String, _LotTotals> totals) {
-    final current = {
-      for (final e in pending?.entries ?? draft)
-        if (e.itemId != null) e.itemId!: e,
-    };
     final lots = <String, List<Item>>{};
     for (final i in w.items) {
       (lots[i.spec.id] ??= []).add(i);
@@ -911,20 +1112,19 @@ class _StockCountState extends State<StockCountPage> {
           continue;
         }
         final list = items.where((i) {
+          final staged = totals[i.id]?.staged;
           if (!variantMatches &&
               !contains(
-                '$common ${i.shelf} ${current[i.id]?.shelf ?? ''} ${i.lot} ${date(i.expiry)} ${warehouse(i)}',
+                '$common ${i.shelf} ${staged?.shelf ?? ''} ${i.lot} ${staged?.reportLot ?? ''} ${date(i.expiry)} ${warehouse(i)}',
               )) {
             return false;
           }
           final last = totals[i.id]?.last;
           return switch (filter) {
             _CountFilter.all => true,
-            _CountFilter.unchecked => !current.containsKey(i.id),
+            _CountFilter.unchecked => staged == null,
             _CountFilter.variance =>
-              (current[i.id]?.delta ?? last?.delta ?? 0) != 0 ||
-                  current[i.id]?.shelfChanged == true ||
-                  current[i.id]?.detailsChanged == true,
+              staged?.changed ?? ((last?.delta ?? 0) != 0),
             _CountFilter.unplaced => w.connected && i.shelf.isEmpty,
           };
         }).toList();
@@ -961,6 +1161,12 @@ class _StockCountState extends State<StockCountPage> {
     for (final m in w.log) {
       (totals[m.itemId] ??= _LotTotals()).observe(m);
     }
+    // Index once for the filters, scanner, and visible lot rows. No draft
+    // copies or full session scans per product while the counter types.
+    for (final entry in pending?.entries ?? draft) {
+      final id = entry.itemId;
+      if (id != null) (totals[id] ??= _LotTotals()).staged = entry;
+    }
     final rows = catalog(totals);
     void submitCode(String code) {
       if (!mounted || code.trim().isEmpty) return;
@@ -978,6 +1184,11 @@ class _StockCountState extends State<StockCountPage> {
       final unlisted = w.remote?.needsVariantsFor(product) == true;
       if (variants.length == 1) {
         final (spec, items) = variants.single;
+        final scannedLots = items.where((i) => Locations.same(i.lot, code));
+        if (scannedLots.length == 1) {
+          open(spec, scannedLots.single);
+          return;
+        }
         final exact = [
           spec.barcode,
           spec.ref,
@@ -1030,6 +1241,15 @@ class _StockCountState extends State<StockCountPage> {
                   size: 27,
                   weight: FontWeight.w800,
                 ),
+                if (w.connected)
+                  OutlinedButton.icon(
+                    key: const ValueKey('refresh-count'),
+                    onPressed: finishing || w.sending || w.onlineBusy
+                        ? null
+                        : refreshCount,
+                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    label: Text(t('Refresh', 'Шинэчлэх')),
+                  ),
                 if (w.connected)
                   FilledButton.icon(
                     key: const ValueKey('count-register-product'),
@@ -1092,8 +1312,8 @@ class _StockCountState extends State<StockCountPage> {
                           onCode: submitCode,
                         ),
                         hintText: t(
-                          'Product, barcode, lot or shelf',
-                          'Бараа, баркод, цуврал, тавиур',
+                          'Product, lot number or shelf',
+                          'Бараа, цувралын дугаар, тавиур',
                         ),
                         suffixIcon: search.text.isEmpty
                             ? null
@@ -1118,7 +1338,7 @@ class _StockCountState extends State<StockCountPage> {
                       selected: filter == f,
                       showCheckmark: false,
                       selectedColor: soft,
-                      backgroundColor: white,
+                      backgroundColor: cardSurface,
                       labelStyle: txt(
                         13,
                         FontWeight.w600,
@@ -1146,8 +1366,8 @@ class _StockCountState extends State<StockCountPage> {
                         gap(6),
                         Text(
                           t(
-                            'Some barcodes load by product. Search by name, choose Load variants, then scan again.',
-                            'Зарим баркодыг бараагаар нь ачаална. Нэрээр нь хайж, “Хувилбар харах” дээр дараад дахин уншуулна уу.',
+                            'Some lot numbers load by product. Search by name, choose Load variants, then scan again.',
+                            'Зарим цувралын дугаарыг бараагаар нь ачаална. Нэрээр нь хайж, “Хувилбар харах” дээр дараад дахин уншуулна уу.',
                           ),
                           textAlign: TextAlign.center,
                           style: txt(13, FontWeight.w400, muted),
@@ -1201,7 +1421,8 @@ class _StockCountState extends State<StockCountPage> {
       Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
+          Ink(
+            color: paper,
             padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
             child: Row(
               children: [
@@ -1279,7 +1500,7 @@ class _StockCountState extends State<StockCountPage> {
   ) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      const Divider(height: 1, color: line),
+      Divider(height: 1, color: line),
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         child: Row(
@@ -1289,7 +1510,7 @@ class _StockCountState extends State<StockCountPage> {
                 {
                   v.ref,
                   v.label,
-                  v.barcode,
+                  if (items.every((i) => i.lot.isEmpty)) v.barcode,
                 }.where((s) => s.isNotEmpty).join('  ·  '),
                 color: indigo,
                 size: 13,
@@ -1370,7 +1591,7 @@ class _StockCountState extends State<StockCountPage> {
           items,
           (i) => Column(
             children: [
-              const Divider(height: 1, color: line),
+              Divider(height: 1, color: line),
               lotRow(i, totals[i.id] ?? _LotTotals(), compact),
             ],
           ),
@@ -1381,7 +1602,7 @@ class _StockCountState extends State<StockCountPage> {
 
   Widget lotRow(Item i, _LotTotals totals, bool compact) {
     final last = totals.last;
-    final staged = draft.where((e) => e.itemId == i.id).firstOrNull;
+    final staged = totals.staged;
     final where = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1466,9 +1687,9 @@ class _StockCountState extends State<StockCountPage> {
       mainAxisSize: MainAxisSize.min,
       children: [
         IconButton(
-          tooltip: t('Barcode', 'Баркод'),
+          tooltip: w.barcodeLotLabel,
           onPressed: () => showBarcodeLabel(context, w, i.spec, item: i),
-          icon: const Icon(Icons.qr_code_rounded, size: 20, color: muted),
+          icon: Icon(Icons.qr_code_rounded, size: 20, color: muted),
         ),
         OutlinedButton(
           key: ValueKey('count-item-${i.id}'),
@@ -1480,7 +1701,7 @@ class _StockCountState extends State<StockCountPage> {
       ],
     );
     return Material(
-      color: i.id == recent ? soft : white,
+      color: i.id == recent ? soft : cardSurface,
       child: InkWell(
         onTap: () => open(i.spec, i),
         child: Padding(
@@ -1506,1100 +1727,6 @@ class _StockCountState extends State<StockCountPage> {
                   ],
                 ),
         ),
-      ),
-    );
-  }
-}
-
-class _ServerCountHistory extends StatefulWidget {
-  const _ServerCountHistory(this.w);
-  final Workspace w;
-  @override
-  State<_ServerCountHistory> createState() => _ServerCountHistoryState();
-}
-
-class _ServerCountHistoryState extends State<_ServerCountHistory> {
-  Workspace get w => widget.w;
-  late final source = w.remote!;
-  late final owner = w.session!;
-  late final branchName = w.branchName;
-  String t(String en, String mn) => w.t(en, mn);
-  CountAccess get access => CountAccess.fromUser(owner.access);
-  bool get active =>
-      w.session == owner &&
-      w.branch == source.branch &&
-      w.remote?.scope == source.scope;
-  bool review = false, busy = true;
-  String? error;
-  WarehouseApiRow? report;
-  List<WarehouseApiRow> rows = [];
-  int generation = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    unawaited(load());
-  }
-
-  Future<void> load({bool? queue, WarehouseApiRow? detail}) async {
-    if (!active) return;
-    final version = ++generation;
-    setState(() {
-      busy = true;
-      error = null;
-      rows = [];
-      review = queue ?? review;
-      report = detail;
-    });
-    try {
-      final id = detail?['id']?.toString();
-      if (detail != null && (id == null || id.isEmpty)) {
-        throw const FormatException();
-      }
-      final result = review && access != CountAccess.none
-          ? await source.api.reviewCounts(source.scope, id: id)
-          : await source.api.counts(source.scope, id: id);
-      if (!mounted || generation != version || !active) return;
-      if (detail != null && review) {
-        final total = int.tryParse('${detail['n']}');
-        if (result.isEmpty ||
-            total == null ||
-            total != result.length ||
-            result.any((row) {
-              final expected = num.tryParse('${row['expected']}'),
-                  counted = num.tryParse('${row['counted']}');
-              return expected == null ||
-                  !expected.isFinite ||
-                  counted == null ||
-                  !counted.isFinite;
-            })) {
-          throw WarehouseApiException(
-            'Incomplete count report. Refresh before reviewing.',
-            'Тооллогын тайлан дутуу байна. Шинэчилж шалгана уу.',
-          );
-        }
-      }
-      setState(() {
-        busy = false;
-        rows = result;
-      });
-    } on InvoiceSignInExpired {
-      if (mounted && active) {
-        Navigator.pop(context);
-        w.signOut();
-      }
-    } catch (e) {
-      if (mounted && generation == version && active) {
-        setState(() {
-          busy = false;
-          error = e is WarehouseApiException
-              ? e.message(w.mn)
-              : t(
-                  'Could not read count history.',
-                  'Тооллогын түүхийг уншиж чадсангүй.',
-                );
-        });
-      }
-    }
-  }
-
-  String status(Object? value) => switch (value) {
-    'approved' => t('Approved', 'Баталсан'),
-    'rejected' => t('Rejected', 'Татгалзсан'),
-    'pending' => t('Awaiting approval', 'Зөвшөөрөл хүлээж байна'),
-    _ => value?.toString() ?? '',
-  };
-  String summary(Iterable<Object?> fields) => fields
-      .where((v) => v != null && v.toString().trim().isNotEmpty)
-      .join(' · ');
-  bool get canDecide =>
-      active &&
-      review &&
-      access == CountAccess.decide &&
-      report?['status'] == 'pending' &&
-      !busy &&
-      error == null &&
-      rows.isNotEmpty;
-
-  Future<void> decide(bool approve) async {
-    if (!canDecide) return;
-    final id = report!['id'].toString();
-    var reason = '';
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, update) => AlertDialog(
-          scrollable: true,
-          title: Text('$branchName · #$id'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                approve
-                    ? t(
-                        'Approve ${rows.length} count lines and update stock?',
-                        '${rows.length} мөрийн тооллогыг баталж үлдэгдэл шинэчлэх үү?',
-                      )
-                    : t(
-                        'Reject this count? Stock will stay unchanged.',
-                        'Тооллогоос татгалзах уу? Үлдэгдэл өөрчлөгдөхгүй.',
-                      ),
-              ),
-              gap(12),
-              TextField(
-                key: const ValueKey('count-review-reason'),
-                maxLines: 2,
-                decoration: InputDecoration(
-                  labelText: approve
-                      ? t('Note (optional)', 'Тайлбар (заавал биш)')
-                      : t('Reason for rejection', 'Татгалзах шалтгаан'),
-                ),
-                onChanged: (value) => update(() => reason = value.trim()),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: Text(t('Cancel', 'Цуцлах')),
-            ),
-            FilledButton(
-              key: const ValueKey('confirm-count-decision'),
-              onPressed: approve || reason.isNotEmpty
-                  ? () => Navigator.pop(ctx, true)
-                  : null,
-              child: Text(
-                approve
-                    ? t('Approve and update', 'Баталж шинэчлэх')
-                    : t('Reject count', 'Татгалзах'),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (!mounted ||
-        ok != true ||
-        !canDecide ||
-        report?['id'].toString() != id) {
-      return;
-    }
-    final saved = await _saveToServer(context, w, (api, scope) async {
-      if (!canDecide || scope != source.scope) {
-        throw StateError('Count access changed.');
-      }
-      await api.decideCount(scope, id, approve: approve, reason: reason);
-    }, refresh: approve);
-    if (!mounted) return;
-    if (saved) {
-      Navigator.pop(context);
-    } else if (active) {
-      // An ambiguous write must be checked against the server before retrying.
-      await load();
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final selected = report;
-    return _Sheet(
-      title: t('Count history', 'Тооллогын түүх'),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          label(branchName, color: indigo, weight: FontWeight.w700),
-          gap(10),
-          if (selected == null)
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                ChoiceChip(
-                  key: const ValueKey('count-mine'),
-                  label: Text(t('My counts', 'Миний тооллого')),
-                  selected: !review,
-                  onSelected: (_) => load(queue: false),
-                ),
-                if (access != CountAccess.none)
-                  ChoiceChip(
-                    key: const ValueKey('count-reviews'),
-                    label: Text(t('Review counts', 'Тооллого хянах')),
-                    selected: review,
-                    onSelected: (_) => load(queue: true),
-                  ),
-                IconButton(
-                  tooltip: t('Refresh', 'Шинэчлэх'),
-                  icon: const Icon(Icons.refresh_rounded),
-                  onPressed: busy ? null : () => load(),
-                ),
-              ],
-            )
-          else ...[
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                icon: const Icon(Icons.arrow_back_rounded),
-                onPressed: () => load(),
-                label: Text(t('All reports', 'Бүх тайлан')),
-              ),
-            ),
-            Text(
-              summary([
-                '#${selected['id']}',
-                status(selected['status']),
-                selected['author'],
-                selected['saved'],
-              ]),
-              style: txt(14, FontWeight.w700, ink),
-            ),
-            if (selected['reason'] != null)
-              Text(summary([selected['reviewer'], selected['reason']])),
-          ],
-          gap(12),
-          if (busy)
-            const LinearProgressIndicator()
-          else if (error != null) ...[
-            Text(error!, style: txt(13, FontWeight.w500, red)),
-            TextButton(
-              onPressed: () => load(detail: selected),
-              child: Text(t('Retry', 'Дахин оролдох')),
-            ),
-          ] else if (rows.isEmpty)
-            Text(t('No count reports yet.', 'Тооллогын тайлан алга.'))
-          else if (selected == null)
-            _countRows(
-              w,
-              'server-count-reports',
-              rows,
-              (row) => ListTile(
-                key: ValueKey('count-report-${row['id']}'),
-                contentPadding: EdgeInsets.zero,
-                title: Text(
-                  summary([
-                    '#${row['id']}',
-                    status(row['status']),
-                    row['author'],
-                  ]),
-                ),
-                subtitle: Text(
-                  summary([
-                    row['saved'],
-                    if (row['n'] != null) '${row['n']} ${t('lines', 'мөр')}',
-                  ]),
-                ),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: row['id'] == null ? null : () => load(detail: row),
-              ),
-            )
-          else ...[
-            _countRows(
-              w,
-              'server-count-lines-${selected['id']}',
-              rows,
-              (row) => ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(
-                  summary([
-                    row['product'] ?? row['product_name'] ?? row['stock_id'],
-                    row['detail'],
-                    row['batch_number'],
-                    row['location_code'],
-                  ]),
-                ),
-                subtitle: Text(
-                  summary([
-                    '${t('On hand', 'Үлдэгдэл')} ${row['expected'] ?? '—'} → ${t('Counted', 'Тоолсон')} ${row['counted'] ?? '—'}',
-                    if (row['delta'] != null) 'Δ ${row['delta']}',
-                    if (row['placements'] is List)
-                      for (final p
-                          in (row['placements'] as List).whereType<Map>())
-                        '\n${p['code'] ?? t("Unassigned", "Оноогоогүй")}  ${p['expected']} → ${p['counted']} ${p['note'] ?? ""}',
-                    row['expiration_date'],
-                    row['at'],
-                  ]),
-                ),
-              ),
-            ),
-            if (canDecide)
-              Wrap(
-                alignment: WrapAlignment.end,
-                spacing: 10,
-                runSpacing: 8,
-                children: [
-                  OutlinedButton(
-                    key: const ValueKey('reject-count'),
-                    onPressed: () => decide(false),
-                    child: Text(t('Reject', 'Татгалзах')),
-                  ),
-                  FilledButton(
-                    key: const ValueKey('approve-count'),
-                    onPressed: () => decide(true),
-                    child: Text(t('Approve count', 'Тооллого батлах')),
-                  ),
-                ],
-              ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-class _CountDialog extends StatefulWidget {
-  const _CountDialog({
-    super.key,
-    required this.onSwitch,
-    required this.w,
-    required this.spec,
-    required this.item,
-    required this.totals,
-    required this.entry,
-  });
-  final CountEntry? entry;
-  final VoidCallback? onSwitch;
-  final Workspace w;
-  final Variant spec;
-  final Item? item;
-  final _LotTotals totals;
-  @override
-  State<_CountDialog> createState() => _CountDialogState();
-}
-
-class _CountDialogState extends State<_CountDialog> {
-  Workspace get w => widget.w;
-  String t(String en, String mn) => w.t(en, mn);
-  Item? get item => widget.item;
-  late final int recorded, previousMinimum, movements;
-  late final String? previousShelf, previousLocationId;
-  late final List<CatalogOption> shelfOptions;
-  bool get fresh => item == null;
-  late final String generated = w.book.nextLot(w.counts.reservedLots);
-  late final String formKey;
-  late final Branch branch;
-  late final TextEditingController minimum;
-  late final num? originalNet;
-  final saleNet = TextEditingController(), saleGross = TextEditingController();
-  final lot = TextEditingController(),
-      expiry = TextEditingController(),
-      unitCost = TextEditingController(),
-      amount = TextEditingController();
-  String shelf = '', note = '';
-  String? error;
-  int? get counted => int.tryParse(amount.text);
-  String get lotCode => lot.text.trim().isEmpty ? generated : lot.text.trim();
-  @override
-  void initState() {
-    super.initState();
-    branch = w.branch;
-    final entry = widget.entry;
-    formKey =
-        'count:${branch.name}:${entry?.id ?? item?.id ?? "new-${widget.spec.id}"}';
-    recorded = item?.qty ?? 0;
-    previousMinimum = item?.minimum ?? 0;
-    previousShelf = item?.shelf;
-    final source = w.connected ? w.remote : null;
-    previousLocationId = item == null ? null : source?.locationIdForItem(item!);
-    shelfOptions = [
-      if (previousShelf == '')
-        const CatalogOption('', en: 'Unassigned', mn: 'Оноогоогүй'),
-      for (final s in w.shelves)
-        if (!w.connected ||
-            s == previousShelf ||
-            (source != null &&
-                item != null &&
-                _countShelfAllowed(source, item!, s)))
-          CatalogOption(s, aliases: w.locations.warehouseFor(branch, s)),
-    ];
-    movements = item == null
-        ? 0
-        : w.log.where((m) => m.itemId == item!.id).length;
-    final data = w.drafts[formKey];
-    final savedShelf = data?['shelf'] ?? entry?.shelf ?? previousShelf ?? '';
-    final savedSource = data == null
-        ? entry?.previousLocationId
-        : data['previousLocationId'];
-    final savedDestination = data == null
-        ? entry?.destinationLocationId
-        : data['destinationLocationId'];
-    originalNet = _countNet(w, widget.spec, item);
-    final changed =
-        !fresh &&
-        ((savedSource != null && savedSource != previousLocationId) ||
-            (savedDestination != null &&
-                savedDestination != source?.locationId(savedShelf)) ||
-            (entry != null &&
-                (recorded != entry.before ||
-                    item!.lot != entry.lot ||
-                    item!.expiry != entry.expiry ||
-                    item!.price != entry.price ||
-                    (entry.netPrice != null &&
-                        originalNet != entry.originalNetPrice) ||
-                    previousShelf != entry.previousShelf ||
-                    movements != entry.movements ||
-                    previousMinimum != entry.previousMinimum)) ||
-            (data != null &&
-                (data['before'] != recorded ||
-                    (data['previousShelf'] ?? data['shelf']) != previousShelf ||
-                    (data['observations'] == true &&
-                        (data['sourceLot'] != item!.lot ||
-                            data['sourceExpiry'] != receiptDay(item!.expiry) ||
-                            data['originalNet'] != originalNet ||
-                            data['sourceCost'] != item!.price)) ||
-                    data['movements'] != movements ||
-                    data['previousMinimum'] != previousMinimum)));
-    minimum = TextEditingController(
-      text: changed
-          ? previousMinimum.toString()
-          : data?['minimum'] ??
-                entry?.minimum.toString() ??
-                item?.minimum.toString() ??
-                '',
-    );
-    shelf = changed ? previousShelf! : savedShelf;
-    // Old existing-lot drafts stored empty hidden controls. Read their
-    // original receipt values until an observation has actually been entered.
-    final restore =
-        !changed && data != null && (fresh || data['observations'] == true);
-    lot.text = restore
-        ? (data['lot'] ?? '')
-        : changed
-        ? item!.lot
-        : entry?.reportLot ?? item?.lot ?? '';
-    expiry.text = restore
-        ? (data['expiry'] ?? '')
-        : changed
-        ? receiptDay(item!.expiry)
-        : entry?.reportExpiry ?? receiptDay(item?.expiry);
-    final net = changed ? originalNet : entry?.netPrice ?? originalNet;
-    saleNet.text = !changed && data?['saleNet'] != null
-        ? data['saleNet']
-        : net == null
-        ? ''
-        : receiptDecimal(net);
-    saleGross.text = !changed && data?['saleGross'] != null
-        ? data['saleGross']
-        : convertPrice(saleNet.text, true);
-    // Older count drafts stored a linked net/gross pair. Stock uses net cost.
-    final legacyGross = int.tryParse(data?['gross'] ?? '');
-    unitCost.text =
-        data?['cost'] ??
-        data?['net'] ??
-        (legacyGross == null
-            ? entry?.price.toString() ?? ''
-            : withoutVat(legacyGross).toString());
-    amount.text = changed
-        ? ''
-        : data?['amount'] ?? entry?.quantity.toString() ?? '';
-    note = data?['note'] ?? entry?.note ?? '';
-    if (changed) {
-      error = t(
-        'Stock changed. Recount this lot.',
-        'Үлдэгдэл өөрчлөгдсөн. Энэ цувралыг дахин тоолно уу.',
-      );
-    }
-  }
-
-  void remember() {
-    w.saveDraft(formKey, {
-      'item': item?.id,
-      'variant': widget.spec.id,
-      'ref': widget.spec.ref,
-      'entry': widget.entry?.id,
-      'minimum': minimum.text,
-      'shelf': shelf,
-      'previousShelf': previousShelf,
-      'previousLocationId': previousLocationId,
-      'destinationLocationId': w.remote?.locationId(shelf),
-      'observations': true,
-      'originalNet': originalNet,
-      'sourceLot': item?.lot,
-      'sourceExpiry': receiptDay(item?.expiry),
-      'sourceCost': item?.price,
-      'saleNet': saleNet.text,
-      'saleGross': saleGross.text,
-      'lot': lot.text,
-      'expiry': expiry.text,
-      'cost': unitCost.text,
-      'amount': amount.text,
-      'note': note,
-      'before': recorded,
-      'movements': movements,
-      'previousMinimum': previousMinimum,
-    });
-  }
-
-  @override
-  void dispose() {
-    for (final c in [
-      minimum,
-      lot,
-      expiry,
-      unitCost,
-      amount,
-      saleNet,
-      saleGross,
-    ]) {
-      c.dispose();
-    }
-    super.dispose();
-  }
-
-  void showError(String en, String mn) => setState(() => error = t(en, mn));
-
-  void save() {
-    final quantity = counted;
-    final price = int.tryParse(unitCost.text.isEmpty ? '0' : unitCost.text);
-    final low = int.tryParse(minimum.text.isEmpty ? '0' : minimum.text);
-    if (quantity == null || quantity < 0 || quantity > StockBook.maxQuantity) {
-      showError(
-        'Enter the quantity you counted, including zero.',
-        'Тоолсон тоогоо оруулна уу. Хоосон бол 0 гэж оруулна.',
-      );
-      return;
-    }
-    if (low == null ||
-        low < 0 ||
-        low > StockBook.maxQuantity ||
-        price == null ||
-        price < 0 ||
-        price > StockBook.maxPrice) {
-      showError(
-        'Check unit cost and minimum quantity.',
-        'Нэгжийн өртөг, доод хэмжээг шалгана уу.',
-      );
-      return;
-    }
-    if (w.branch != branch ||
-        !w.book.variants.contains(widget.spec) ||
-        (!fresh &&
-            (!w.items.contains(item) ||
-                _countNet(w, widget.spec, item) != originalNet))) {
-      showError(
-        'Stock has changed. Reopen the count.',
-        'Үлдэгдэл өөрчлөгдсөн тул тооллогыг дахин нээнэ үү.',
-      );
-      return;
-    }
-    try {
-      final sale = priceValue(saleNet.text);
-      if ((saleNet.text.trim().isNotEmpty ||
-              saleGross.text.trim().isNotEmpty ||
-              originalNet != null) &&
-          (sale == null ||
-              sale > StockBook.maxPrice ||
-              priceValue(saleGross.text) == null)) {
-        showError(
-          'Enter a valid sale price in MNT.',
-          'Борлуулах үнийг төгрөгөөр зөв оруулна уу.',
-        );
-        return;
-      }
-      final printed = expiry.text.trim();
-      final observedDay = _invoiceDay(printed);
-      if (printed.isNotEmpty && observedDay == null) {
-        showError(
-          'Use a valid expiry date in YYYY-MM-DD format.',
-          'Дуусах хугацааг YYYY-MM-DD хэлбэрээр зөв оруулна уу.',
-        );
-        return;
-      }
-      final observedLot = lot.text.trim();
-      if (!fresh && observedLot != item!.lot) {
-        if (observedLot.isEmpty) {
-          showError(
-            'Enter the printed lot number.',
-            'Цувралын дугаарыг оруулна уу.',
-          );
-          return;
-        }
-        if (w.items.any(
-          (other) =>
-              other.spec == widget.spec &&
-              Locations.same(other.lot, observedLot),
-        )) {
-          showError(
-            'This lot exists. Use Choose lot to count its own balance.',
-            'Цуврал бүртгэлтэй байна. Цуврал сонгох товчоор тухайн үлдэгдлийг сонгоно уу.',
-          );
-          return;
-        }
-      }
-      DateTime? day = item?.expiry;
-      int cost = item?.price ?? price;
-      if (fresh) {
-        if (shelf.isEmpty) {
-          showError('Choose a shelf.', 'Тавиур сонгоно уу.');
-          return;
-        }
-        final code = lotCode;
-        final known = w.items.where(
-          (i) => i.spec == widget.spec && Locations.same(i.lot, code),
-        );
-        if (known.any((i) => Locations.same(i.shelf, shelf))) {
-          showError(
-            'This lot is already on $shelf. Count its existing row.',
-            'Энэ цуврал $shelf дээр бүртгэлтэй. Бүртгэлтэй мөрийг тоолно уу.',
-          );
-          return;
-        }
-
-        final sameLot = w.counts
-            .draft(branch)
-            .where(
-              (e) =>
-                  e.id != widget.entry?.id &&
-                  e.variantId == widget.spec.id &&
-                  Locations.same(e.lot, code),
-            )
-            .firstOrNull;
-        day = printed.isEmpty
-            ? known.firstOrNull?.expiry ?? sameLot?.expiry
-            : observedDay;
-        if (known.any((i) => i.expiry != day)) {
-          showError(
-            'The expiry differs from this lot on another shelf. Check the printed dates.',
-            'Энэ цувралын хугацаа өөр тавиурын бүртгэлтэй зөрж байна.',
-          );
-          return;
-        }
-        if (unitCost.text.isEmpty) {
-          cost = known.firstOrNull?.price ?? sameLot?.price ?? 0;
-        }
-      }
-      final now = DateTime.now();
-      final entry = CountEntry(
-        id: widget.entry?.id ?? item?.id ?? 'new-${now.microsecondsSinceEpoch}',
-        variantId: widget.spec.id,
-        itemId: item?.id,
-        name: [
-          widget.spec.product.name,
-          widget.spec.label,
-        ].where((v) => v.isNotEmpty).join(' · '),
-        ref: widget.spec.ref,
-        shelf: shelf,
-        previousShelf: previousShelf,
-        previousLocationId: previousLocationId,
-        destinationLocationId: w.remote?.locationId(shelf),
-        lot: item?.lot ?? lotCode,
-        expiry: day,
-        price: cost,
-        observedLot: !fresh && observedLot != item!.lot ? observedLot : null,
-        observedExpiry: !fresh && observedDay != item!.expiry
-            ? receiptDay(observedDay)
-            : null,
-        originalNetPrice: originalNet,
-        netPrice: sale,
-        minimum: low,
-        previousMinimum: previousMinimum,
-        before: recorded,
-        movements: movements,
-        quantity: quantity,
-        note: note.trim(),
-        time: now,
-      );
-      w.counts.stage(w, entry);
-      w.saveDraft(formKey, null);
-      w.commit();
-      Navigator.pop(context, entry);
-    } on StateError catch (e) {
-      setState(() => error = e.message);
-    } on ArgumentError {
-      showError(
-        'Review this shelf, lot and quantities.',
-        'Тавиур, цуврал болон тоогоо шалгана уу.',
-      );
-    }
-  }
-
-  num? priceValue(String text) {
-    final value = text.trim();
-    if (!RegExp(r'^\d+(?:\.\d+)?$').hasMatch(value)) return null;
-    final result = num.tryParse(value);
-    return result != null && result.isFinite && result >= 0 ? result : null;
-  }
-
-  String convertPrice(String text, bool toGross) {
-    final value = priceValue(text);
-    if (value == null || value > StockBook.maxPrice * 2) return '';
-    final converted = toGross
-        ? value * (100 + vatPercent) / 100
-        : value * 100 / (100 + vatPercent);
-    return receiptDecimal((converted * 100).round() / 100);
-  }
-
-  Widget saleField(bool gross) => TextField(
-    key: ValueKey(gross ? 'count-sale-gross' : 'count-sale-net'),
-    controller: gross ? saleGross : saleNet,
-    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-    textInputAction: TextInputAction.next,
-    style: txt(14),
-    decoration: InputDecoration(
-      floatingLabelBehavior: FloatingLabelBehavior.always,
-      labelText: gross
-          ? t('Sale incl. VAT ($vatPercent%)', 'НӨАТ-тай үнэ ($vatPercent%)')
-          : t('Sale excl. VAT', 'НӨАТ-гүй үнэ'),
-      suffixText: 'MNT',
-      hintText: '—',
-      contentPadding: const EdgeInsets.symmetric(horizontal: 11, vertical: 15),
-    ),
-    onChanged: (s) => setState(() {
-      (gross ? saleNet : saleGross).text = convertPrice(s, !gross);
-      error = null;
-      remember();
-    }),
-  );
-
-  Widget field(
-    String id,
-    String title,
-    TextEditingController controller, {
-    bool numeric = false,
-    String? hint,
-    String? suffixText,
-    int digits = 6,
-    Widget? suffix,
-  }) => TextField(
-    key: ValueKey(id),
-    controller: controller,
-    style: txt(14),
-
-    keyboardType: numeric ? TextInputType.number : TextInputType.text,
-    textInputAction: TextInputAction.next,
-    inputFormatters: numeric
-        ? [
-            FilteringTextInputFormatter.digitsOnly,
-            LengthLimitingTextInputFormatter(digits),
-          ]
-        : [],
-    decoration: InputDecoration(
-      labelText: title,
-      hintText: hint,
-      suffixText: suffixText,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 11, vertical: 15),
-      floatingLabelBehavior: hint == null && suffixText == null
-          ? FloatingLabelBehavior.auto
-          : FloatingLabelBehavior.always,
-      suffixIcon: suffix,
-    ),
-    onChanged: (_) => setState(() {
-      error = null;
-      remember();
-    }),
-  );
-  Widget group(Widget first, Widget second) => LayoutBuilder(
-    builder: (c, b) => b.maxWidth < 330
-        ? Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [first, gap(13), second],
-          )
-        : Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(child: first),
-              gap(12),
-              Expanded(child: second),
-            ],
-          ),
-  );
-
-  Future<void> chooseDate() async {
-    final day = await _pickWarehouseDay(
-      context,
-      w,
-      t('Expiry date', 'Дуусах огноо'),
-      expiry.text,
-    );
-    if (mounted && day != null) {
-      setState(() {
-        expiry.text = date(day);
-        remember();
-        error = null;
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final v = widget.spec;
-    final change = counted == null ? null : counted! - recorded;
-    final previous = widget.totals.last;
-    final incoming = widget.totals.received;
-    return _Sheet(
-      title: fresh
-          ? t('Count new lot / shelf', 'Шинэ цуврал / тавиур тоолох')
-          : t('Stock count', 'Тооллого'),
-      footer: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (error != null) ...[
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 64),
-              child: SingleChildScrollView(
-                child: Text(error!, style: txt(13, FontWeight.w500, red)),
-              ),
-            ),
-            gap(8),
-          ],
-          FilledButton(
-            key: const ValueKey('confirm-operation'),
-            onPressed: save,
-            child: Text(t('Save to draft', 'Ноорогт хадгалах')),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          label(v.product.name, weight: FontWeight.w700, size: 16, lines: 2),
-          gap(4),
-          label(
-            [w.branchName, v.ref, v.label].join('  ·  '),
-            color: indigo,
-            size: 13,
-            lines: 3,
-          ),
-          if (!fresh) ...[
-            gap(10),
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(color: paper, borderRadius: radius(10)),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    [
-                      'LOT ${item!.lot.isEmpty ? "—" : item!.lot}',
-                      '${t("Expiry", "Дуусах хугацаа")} ${date(item!.expiry)}',
-                      previousShelf!.isEmpty
-                          ? t("Unassigned", "Оноогоогүй")
-                          : previousShelf!,
-                    ].join('  ·  '),
-                    style: txt(13, FontWeight.w600, expired(item!) ? red : ink),
-                  ),
-                  label(_countPrice(w, v, item), size: 13, lines: 2),
-                  TextButton.icon(
-                    key: const ValueKey('count-switch-lot'),
-                    onPressed: widget.onSwitch,
-                    icon: const Icon(Icons.swap_horiz_rounded, size: 18),
-                    label: Text(t('Choose lot', 'Цуврал сонгох')),
-                  ),
-                ],
-              ),
-            ),
-            gap(10),
-            Text(
-              w.connected
-                  ? t(
-                      'These details go in the count report. To correct the original lot, expiry or price, use Edit receipt.',
-                      'Эдгээр мэдээлэл тооллогын тайланд хадгалагдана. Цуврал, хугацаа, үнийг эх падаан дээр өөрчлөх бол “Падаан засах” товчийг дарна уу.',
-                    )
-                  : t(
-                      'Lot, expiry and price differences are saved in the count report. Approval updates quantity and shelf.',
-                      'Цуврал, хугацаа, үнийн зөрүү тайланд хадгалагдана. Батлахад тоо болон тавиур шинэчлэгдэнэ.',
-                    ),
-              style: txt(12, FontWeight.w500, muted),
-            ),
-          ],
-          gap(16),
-          group(
-            field(
-              'count-lot',
-              t('Lot number', 'Цувралын дугаар'),
-              lot,
-              hint: fresh ? generated : '—',
-              suffix: ProductScanButton(
-                w: w,
-                key: const ValueKey('count-lot-scan'),
-                onCode: (code) => setState(() {
-                  lot.text = code;
-                  error = null;
-                  remember();
-                }),
-              ),
-            ),
-            field(
-              'count-expiry',
-              t('Expiry', 'Дуусах хугацаа'),
-              expiry,
-              hint: 'YYYY-MM-DD',
-              suffix: IconButton(
-                onPressed: chooseDate,
-                tooltip: t('Choose expiry date', 'Дуусах огноо сонгох'),
-                icon: const Icon(Icons.calendar_today_outlined, size: 17),
-              ),
-            ),
-          ),
-          if (fresh) ...[
-            gap(7),
-            label(
-              t(
-                'Leave lot blank to generate $generated.',
-                'Цуврал хоосон бол $generated үүснэ.',
-              ),
-              size: 12,
-              color: muted,
-              lines: 2,
-            ),
-          ],
-          gap(15),
-          group(saleField(false), saleField(true)),
-          gap(15),
-          _CatalogPicker(
-            key: const ValueKey('count-shelf'),
-            id: 'count-shelf',
-            title: t('Shelf', 'Тавиур'),
-            hint: t('Choose a shelf', 'Тавиур сонгох'),
-            options: shelfOptions,
-            value: shelf,
-            allowCustom: false,
-            mn: w.mn,
-            onChoose: (s) => setState(() {
-              shelf = s;
-              remember();
-              error = null;
-            }),
-          ),
-          if (!fresh && previousShelf != shelf) ...[
-            gap(6),
-            Text(
-              t(
-                'After approval, the counted quantity will be assigned to $shelf.',
-                'Баталсны дараа тоолсон үлдэгдлийг $shelf тавиурт онооно.',
-              ),
-              style: txt(13, FontWeight.w600, indigo),
-            ),
-          ] else if (w.connected &&
-              !shelfOptions.any((s) => s.value != previousShelf)) ...[
-            gap(6),
-            Text(
-              t(
-                'No other shelf is available in this warehouse. Check Warehouses and refresh.',
-                'Уг агуулахад өөр тавиур алга. Агуулах цэсийг шалгаад шинэчилнэ үү.',
-              ),
-              style: txt(13, FontWeight.w400, muted),
-            ),
-          ],
-          gap(15),
-          if (fresh) ...[
-            field(
-              'count-cost',
-              t('Unit cost', 'Нэгжийн өртөг'),
-              unitCost,
-              numeric: true,
-              digits: 9,
-              suffixText: 'MNT',
-            ),
-            gap(15),
-          ] else ...[
-            if (!w.connected)
-              Text(
-                t(
-                  'Received ${nf.format(incoming)} in total. Unit cost ${cash(item!.price)}.',
-                  'Нийт орлого ${nf.format(incoming)}. Нэгжийн өртөг ${cash(item!.price)}.',
-                ),
-                style: txt(13, FontWeight.w400, muted),
-              ),
-            if (previous != null) ...[
-              gap(4),
-              label(
-                t(
-                  'Last count ${date(previous.time)}  ·  ${previous.after} (${qtySigned(previous.delta)})',
-                  'Сүүлчийн тооллого ${date(previous.time)}  ·  ${previous.after} (${qtySigned(previous.delta)})',
-                ),
-                size: 12,
-                color: muted,
-                lines: 2,
-              ),
-            ],
-            gap(16),
-          ],
-          if (w.connected)
-            field(
-              'amount',
-              t('Counted quantity', 'Тоолсон тоо'),
-              amount,
-              numeric: true,
-            )
-          else
-            group(
-              field(
-                'amount',
-                t('Counted quantity', 'Тоолсон тоо'),
-                amount,
-                numeric: true,
-              ),
-              field(
-                'count-minimum',
-                t('Minimum quantity', 'Доод хэмжээ'),
-                minimum,
-                numeric: true,
-                hint: '0',
-              ),
-            ),
-          gap(14),
-          Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(color: paper, borderRadius: radius(12)),
-            child: Row(
-              children: [
-                Expanded(
-                  child: pair(
-                    t('On hand', 'Үлдэгдэл'),
-                    nf.format(recorded),
-                    large: true,
-                  ),
-                ),
-                Expanded(
-                  child: pair(
-                    t('Counted', 'Тоолсон'),
-                    counted == null ? '—' : nf.format(counted),
-                    large: true,
-                  ),
-                ),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      label(t('Difference', 'Зөрүү'), size: 12, color: muted),
-                      gap(4),
-                      Text(
-                        change == null ? '—' : qtySigned(change),
-                        key: const ValueKey('count-difference'),
-                        style: txt(
-                          18,
-                          FontWeight.w700,
-                          change == null
-                              ? muted
-                              : change < 0
-                              ? red
-                              : change > 0
-                              ? indigo
-                              : teal,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          gap(14),
-
-          TextFormField(
-            key: const ValueKey('count-note'),
-            initialValue: note,
-            decoration: InputDecoration(
-              labelText: t('Note (optional)', 'Тайлбар (заавал биш)'),
-            ),
-            onChanged: (s) {
-              note = s;
-              remember();
-            },
-          ),
-        ],
       ),
     );
   }

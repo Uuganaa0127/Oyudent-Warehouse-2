@@ -52,7 +52,8 @@ try {
 
     # Include helper source files only. Local accounts, photos and models stay on the PC.
     $brand = New-Item -ItemType Directory -Path "$app\assistant\brand" -Force
-    Copy-Item -LiteralPath "$ReleaseDir\assistant\invoice.ps1", "$ReleaseDir\assistant\learn.py" -Destination "$app\assistant"
+    Copy-Item -LiteralPath "$ReleaseDir\assistant\invoice.ps1", "$ReleaseDir\assistant\install-runtime.ps1",
+        "$ReleaseDir\assistant\learn.py" -Destination "$app\assistant"
     Copy-Item -Path "$ReleaseDir\assistant\brand\*.mjs", "$ReleaseDir\assistant\brand\translate.ps1",
         "$ReleaseDir\assistant\brand\LOCAL_MODEL.md" -Destination $brand.FullName
     Copy-Item -LiteralPath $NodePath -Destination "$brand\node.exe"

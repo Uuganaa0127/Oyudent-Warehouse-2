@@ -1,13 +1,17 @@
 part of 'main.dart';
 
 /// Returns text only. A QR payload is never interpreted as a link or command.
-Future<String?> scanProductCode(BuildContext context, Workspace w) async {
+Future<String?> scanProductCode(
+  BuildContext context,
+  Workspace w, {
+  bool shelf = false,
+}) async {
   final session = w.session;
   final branch = w.branch;
   final site = w.branchIds[branch];
   final result = await showDialog<String>(
     context: context,
-    builder: (_) => _ProductScanDialog(w),
+    builder: (_) => _ProductScanDialog(w, shelf: shelf),
   );
   if (!context.mounted ||
       session != w.session ||
@@ -37,7 +41,10 @@ class ProductScanButton extends StatefulWidget {
 class _ProductScanButtonState extends State<ProductScanButton> {
   @override
   Widget build(BuildContext context) => IconButton(
-    tooltip: widget.w.t('Scan QR or barcode', 'QR эсвэл баркод уншуулах'),
+    tooltip: widget.w.t(
+      'Scan QR or lot number',
+      'QR эсвэл цувралын дугаар уншуулах',
+    ),
     icon: const Icon(Icons.qr_code_scanner_rounded, size: 21),
     color: indigo,
     onPressed: !widget.enabled
@@ -53,8 +60,9 @@ class _ProductScanButtonState extends State<ProductScanButton> {
 }
 
 class _ProductScanDialog extends StatefulWidget {
-  const _ProductScanDialog(this.w);
+  const _ProductScanDialog(this.w, {required this.shelf});
   final Workspace w;
+  final bool shelf;
 
   @override
   State<_ProductScanDialog> createState() => _ProductScanDialogState();
@@ -119,7 +127,11 @@ class _ProductScanDialogState extends State<_ProductScanDialog> {
   Widget build(BuildContext context) => AlertDialog(
     insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 24),
     scrollable: true,
-    title: Text(t('Scan QR or barcode', 'QR эсвэл баркод уншуулах')),
+    title: Text(
+      widget.shelf
+          ? t('Scan shelf QR', 'Тавиурын QR уншуулах')
+          : t('Scan QR or lot number', 'QR эсвэл цувралын дугаар уншуулах'),
+    ),
     content: SizedBox(
       width: 390,
       child: Column(
@@ -131,7 +143,7 @@ class _ProductScanDialogState extends State<_ProductScanDialog> {
               OutlinedButton.icon(
                 key: const ValueKey('product-scan-camera'),
                 onPressed: read,
-                icon: const Icon(Icons.photo_camera_outlined, color: indigo),
+                icon: Icon(Icons.photo_camera_outlined, color: indigo),
                 label: Text(t('Scan with camera', 'Камераар уншуулах')),
               )
             else ...[
@@ -165,10 +177,9 @@ class _ProductScanDialogState extends State<_ProductScanDialog> {
             textInputAction: TextInputAction.done,
             onSubmitted: use,
             decoration: InputDecoration(
-              labelText: t(
-                'Barcode, QR, REF or lot',
-                'Баркод, QR, REF, цуврал',
-              ),
+              labelText: widget.shelf
+                  ? t('Shelf code or QR', 'Тавиурын код эсвэл QR')
+                  : t('Lot number, QR or REF', 'Цувралын дугаар, QR, REF'),
               errorText: error,
               errorMaxLines: 5,
             ),

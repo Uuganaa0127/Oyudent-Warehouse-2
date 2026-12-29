@@ -64,6 +64,28 @@ void main() {
     isA<ArgumentError>().having((e) => e.message, 'message', message),
   );
 
+  test('Stock lookups follow new lots and reject stale rows after reload', () {
+    final first = book.items.first;
+    expect(book.item(first.id), same(first));
+    final added = book.addLot(
+      branch: first.branch,
+      spec: first.spec,
+      shelf: 'STOCK-NEW',
+      lot: 'LOT-INDEX',
+      price: 10,
+      minimum: 0,
+    );
+    expect(book.item(added.id), same(added));
+    final restored = StockBook.fromJson(book.toJson());
+    final current = restored.item(added.id);
+    restored.setShelf(current, 'STOCK-OTHER');
+    restored.setMinimum(current, 3);
+    expect(restored.item(added.id), same(current));
+    expect(() => restored.setMinimum(added, 2), throwsArgumentError);
+    expect(() => restored.item('unlisted'), throwsArgumentError);
+    expect(() => restored.items.clear(), throwsUnsupportedError);
+  });
+
   test(
     'Catalog variants start without any lots or stock, and survive a restart',
     () {

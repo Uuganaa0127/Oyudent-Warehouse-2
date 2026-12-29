@@ -31,6 +31,23 @@ class AiSetup {
 
   void cancel() => downloads.cancel();
 
+  /// Recheck the installed pair without entering the download or fallback path.
+  Future<LocalRuntime> verify(
+    LocalRuntime runtime,
+    DownloadProgress progress,
+  ) async {
+    try {
+      downloads.check();
+      progress(runtime.cpu ? 'test-cpu' : 'test-gpu', 0);
+      final works = await probe(runtime);
+      downloads.check();
+      if (!works) throw const FormatException('inference');
+      return runtime;
+    } finally {
+      downloads.close();
+    }
+  }
+
   Future<LocalRuntime> install({
     required bool preferGpu,
     required DownloadProgress progress,

@@ -132,9 +132,9 @@ RegExp _header(String name) => RegExp(
   multiLine: true,
 );
 
-// Do not let a continuation page silently change the supplier or invoice ID.
+// Continuation pages must describe the same invoice and currency.
 bool _conflictingHeaders(String text) {
-  for (final name in ['Invoice', 'Manufacturer', 'Supplier']) {
+  for (final name in ['Invoice', 'Manufacturer', 'Supplier', 'Currency']) {
     final fields = _header(name)
         .allMatches(text)
         .map((match) => match[1]!.trim().toLowerCase())

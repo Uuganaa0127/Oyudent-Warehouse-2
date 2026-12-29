@@ -14,7 +14,7 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
   Workspace get w => widget.w;
   String t(String en, String mn) => w.t(en, mn);
   late WarehouseInvoice doc = widget.invoice;
-  late final InvoiceBook book = w.invoices;
+  late InvoiceBook book = w.invoices;
   late final site = w.branchIds[w.branch];
   late final branch = w.branch;
   late final session = w.session;
@@ -26,6 +26,17 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
   Map<String, String> original = {}, changes = {};
   String version = '';
   WarehouseApiRow? order;
+  TransferComparison? comparison;
+  bool get dispatchPending =>
+      w._checkingDispatches.contains((doc.branchId, doc.remoteId));
+  bool get sendingBranch =>
+      sameScope &&
+      session != null &&
+      w.api != null &&
+      site != null &&
+      doc.branchId == site &&
+      doc.from == branch &&
+      doc.to != branch;
   bool get needsOrder =>
       doc.returnedTransfer &&
       doc.from == branch &&
@@ -82,6 +93,191 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
     if (needsDetails || needsOrder) {
       loading = true;
       unawaited(load());
+    } else if (_TransferStage.of(doc)?.dispatched == true) {
+      unawaited(checkTransfer());
+    }
+  }
+
+  Future<void> dispatch({bool checkOnly = false}) async {
+    if (busy || !sendingBranch || w.invoicesBusy || w.onlineBusy || w.sending) {
+      return;
+    }
+    final receiver = w.branchIds[doc.to];
+    final sender = site!;
+    final key = (sender, doc.remoteId);
+    if (receiver == null || receiver == sender) {
+      setState(
+        () => error = t(
+          'Select both branches before dispatch.',
+          'Илгээх болон хүлээн авах салбарыг сонгоно уу.',
+        ),
+      );
+      return;
+    }
+    final service = w.api!;
+    bool active() =>
+        mounted &&
+        w.session == session &&
+        w.api == service &&
+        w.branch == branch &&
+        w.branchIds[branch] == sender &&
+        w.branchIds[doc.to] == receiver;
+    if (!checkOnly && (dispatchPending || !_canShipOrder(session!.access))) {
+      return;
+    }
+    setState(() {
+      busy = true;
+      error = '';
+    });
+    try {
+      if (!checkOnly) {
+        Future<TransferDispatch> readOrder(List<ConnectedBranch> directory) =>
+            book.reviewDispatch(
+              doc,
+              api: service,
+              sender: sender,
+              receiver: receiver,
+              directory: directory,
+            );
+        final reviewed = await readOrder(w.branchChoices);
+        if (!mounted || !active() || !sameScope) return;
+        if (!await _confirmDispatch(context, w, reviewed) ||
+            !mounted ||
+            !active()) {
+          return;
+        }
+        await _savingOnline(
+          context,
+          w,
+          (source) async {
+            if (source.scope != sender ||
+                !sameScope ||
+                w.invoicesBusy ||
+                dispatchPending) {
+              throw _refreshNeeded;
+            }
+            final directory = await ConnectedWarehouse(service).branchChoices();
+            if (!active() ||
+                !sameScope ||
+                !directory.any((b) => b.id == sender && b.branch == branch)) {
+              throw _refreshNeeded;
+            }
+            final stocks = await service.stocks(sender);
+            reviewed.checkStock(stocks);
+            reviewed.ensureUnchanged(await readOrder(directory));
+            if (!active() ||
+                !sameScope ||
+                source != w.remote ||
+                w.onlineBusy ||
+                w.invoicesBusy) {
+              throw _refreshNeeded;
+            }
+            w._checkingDispatches.add(key);
+            try {
+              await service.shipTransfer(doc.remoteId);
+            } on InvoiceSignInExpired {
+              rethrow;
+            } on WarehouseApiException catch (e) {
+              if (!e.uncertain) {
+                w._checkingDispatches.remove(key);
+                rethrow;
+              }
+              // A lost response can follow a committed stock transaction.
+            } on Exception {
+              // Read the server state below. Never replay the POST.
+            }
+          },
+          progressMessage: t(
+            'Checking stock and dispatching…',
+            'Үлдэгдэл шалгаж, зарлага гаргаж байна…',
+          ),
+        );
+      }
+      if (!active()) return;
+      final previous = w.invoices;
+      await w.refreshOnline(waitForInvoices: true);
+      if (!active()) return;
+      final fresh = w.invoices
+          .transfers(branch)
+          .where(
+            (item) =>
+                item.remoteId == key.$2 &&
+                item.branchId == sender &&
+                item.from == branch &&
+                item.to == doc.to,
+          )
+          .singleOrNull;
+      if (identical(previous, w.invoices) ||
+          fresh == null ||
+          _TransferStage.of(fresh)?.dispatched != true) {
+        setState(() {
+          error = t(
+            'Dispatch unverified. Check this invoice in POS before taking any further action.',
+            'Зарлага баталгаажаагүй. Дахин үйлдэл хийхээс өмнө POS дээр падааныг шалгана уу.',
+          );
+          book = w.invoices;
+        });
+        return;
+      }
+      w._checkingDispatches.remove(key);
+      setState(() {
+        book = w.invoices;
+        doc = fresh;
+        comparison = null;
+      });
+      await checkTransfer();
+      if (mounted &&
+          active() &&
+          sameScope &&
+          comparison?.outcome == TransferOutcome.matched) {
+        _warehouseSuccess(
+          context,
+          t(
+            'Dispatched · Receipt verified',
+            'Зарлага гарч, орлого баталгаажлаа',
+          ),
+        );
+      }
+    } on InvoiceSignInExpired {
+      if (w.session == session) w.signOut();
+      if (mounted) Navigator.pop(context);
+    } catch (e) {
+      if (active()) {
+        setState(
+          () => error = e is WarehouseApiException
+              ? e.message(w.mn)
+              : t(
+                  'Could not verify this transfer. Refresh and check the order in POS.',
+                  'Шилжүүлгийг баталгаажуулж чадсангүй. Шинэчилж, POS дээр захиалгыг шалгана уу.',
+                ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> checkTransfer() async {
+    final api = w.api;
+    if (api == null || !sameScope) {
+      comparison = TransferComparison.unavailable;
+      return;
+    }
+    try {
+      final result = await book.compareTransfer(
+        doc,
+        api: api,
+        branchIds: Map.of(w.branchIds),
+      );
+      if (mounted) {
+        setState(
+          () =>
+              comparison = sameScope ? result : TransferComparison.unavailable,
+        );
+      }
+    } on InvoiceSignInExpired {
+      if (sameScope) w.signOut();
+      if (mounted) Navigator.pop(context);
     }
   }
 
@@ -157,11 +353,17 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
     final saved = w.drafts[draftKey];
     final restore =
         saved is Map && saved['version'] == version && saved['fields'] is Map;
+    changes = restore ? Map<String, String>.from(saved['fields']) : {};
+    // Earlier builds allowed editing supplier costs. Never apply an invisible
+    // draft edit when saving a receipt. Transfers still have a unit price.
+    if (!doc.transfer && changes.keys.any((key) => key.startsWith('cost-'))) {
+      changes.removeWhere((key, _) => key.startsWith('cost-'));
+      saveChanges();
+    }
     setState(() {
-      changes = restore ? Map<String, String>.from(saved['fields']) : {};
-      error = restore
+      error = changes.isNotEmpty
           ? t('Unfinished edits restored.', 'Дутуу засварыг сэргээв.')
-          : saved != null
+          : saved != null && !restore
           ? t(
               'The invoice changed. Showing current values.',
               'Падаан өөрчлөгдсөн тул шинэ утгыг харуулж байна.',
@@ -181,11 +383,15 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
     } else {
       changes[key] = value;
     }
+    saveChanges();
+    if (error.isNotEmpty) setState(() => error = '');
+  }
+
+  void saveChanges() {
     w.saveDraft(
       draftKey,
       changes.isEmpty ? null : {'version': version, 'fields': Map.of(changes)},
     );
-    if (error.isNotEmpty) setState(() => error = '');
   }
 
   Future<bool> confirm({String? transferSummary}) async =>
@@ -340,20 +546,7 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
             );
           }
           submitted = true;
-          final response = await source.api.saveReceipt(site!, payload);
-          final data = response['data'];
-          final id = data is Map
-              ? data['in_invoice_id'] ?? data['id'] ?? response['id']
-              : data is String && data.trim().isNotEmpty
-              ? data
-              : response['id'];
-          if (id != null && id.toString() != doc.remoteId) {
-            throw const WarehouseApiException(
-              'Invoice ID changed. Check the server before continuing.',
-              'Падааны дугаар зөрөв. Серверийн мэдээллийг шалгана уу.',
-              uncertain: true,
-            );
-          }
+          await source.api.saveReceipt(site!, payload);
           saved = true;
         });
         if (!sameScope) return;
@@ -457,7 +650,7 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
     builder: (_, box) {
       final cols = box.maxWidth < 330
           ? 1
-          : box.maxWidth >= 625 && fields.length == 6
+          : box.maxWidth >= 625 && fields.length == 3
           ? 3
           : 2;
       return Wrap(
@@ -480,7 +673,8 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
     final meta = [
       if (row.brand.isNotEmpty) row.brand,
       if (row.ref.isNotEmpty) 'REF ${row.ref}',
-      if (row.barcode.isNotEmpty && row.barcode != row.ref) row.barcode,
+      if (row.lot.isEmpty && row.barcode.isNotEmpty && row.barcode != row.ref)
+        row.barcode,
       if (row.warehouseId.isNotEmpty)
         w.remote?.warehouseLabel(row.warehouseId) ?? row.warehouseId,
       if (row.sourceShelf.isNotEmpty)
@@ -493,7 +687,7 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
     return Container(
       key: ValueKey('invoice-line-$i'),
       padding: const EdgeInsets.symmetric(vertical: 15),
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: line)),
       ),
       child: Column(
@@ -560,18 +754,20 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
                     : t('Received quantity', 'Орлогын тоо'),
                 amount: true,
               ),
-              field(
-                'cost-$i',
-                doc.transfer
-                    ? t('Unit price · MNT', 'Нэгж үнэ · MNT')
-                    : t('Unit cost · MNT', 'Өртөг · MNT'),
-                amount: true,
-              ),
-              if (!doc.transfer) ...[
-                field('lot-$i', t('Lot number', 'Цуврал')),
+              if (doc.transfer)
+                field(
+                  'cost-$i',
+                  t('Unit price · MNT', 'Нэгж үнэ · MNT'),
+                  amount: true,
+                )
+              else ...[
+                field('lot-$i', w.barcodeLotLabel),
                 field('expiry-$i', t('Expiry date', 'Дуусах огноо')),
               ],
-              if (doc.remote && !doc.transfer) ...[
+            ]),
+            if (doc.remote && !doc.transfer) ...[
+              gap(16),
+              grid([
                 field(
                   'net-$i',
                   t('Sale excl. VAT · MNT', 'НӨАТ-гүй үнэ · MNT'),
@@ -582,8 +778,8 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
                   t('Sale incl. VAT · MNT', 'НӨАТ-тай үнэ · MNT'),
                   amount: true,
                 ),
-              ],
-            ]),
+              ]),
+            ],
           ] else ...[
             gap(10),
             Wrap(
@@ -596,7 +792,7 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
                     '${t("Balance", "Үлдэгдэл")}  ${row.stockBalance == null ? "-" : _invoiceMagnitude(row.stockBalance!)} ${catalogTitle("unit", row.unit, w.mn)}',
                     style: txt(13, FontWeight.w700, amber),
                   )
-                else ...[
+                else if (doc.transfer) ...[
                   Text(
                     '${_invoiceMagnitude(qty)} ${catalogTitle("unit", row.unit, w.mn)}  ×  ${row.priceUnavailable ? "—" : _invoiceMagnitude(price)} MNT',
                     style: txt(13, FontWeight.w500, ink),
@@ -607,6 +803,21 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
                         : '${_invoiceMagnitude(row.unitCost == null ? row.total : price * qty)} MNT',
                     style: txt(14, FontWeight.w800, ink),
                   ),
+                ] else ...[
+                  Text(
+                    '${t("Received quantity", "Орлогын тоо")}  ${_invoiceMagnitude(qty)} ${catalogTitle("unit", row.unit, w.mn)}',
+                    style: txt(13, FontWeight.w600, ink),
+                  ),
+                  if (row.netUnitPrice != null)
+                    Text(
+                      '${t("Sale excl. VAT", "НӨАТ-гүй үнэ")}  ${_invoiceMagnitude(row.netUnitPrice!)} MNT',
+                      style: txt(13, FontWeight.w500, ink),
+                    ),
+                  if (row.grossUnitPrice != null)
+                    Text(
+                      '${t("Sale incl. VAT", "НӨАТ-тай үнэ")}  ${_invoiceMagnitude(row.grossUnitPrice!)} MNT',
+                      style: txt(13, FontWeight.w500, ink),
+                    ),
                 ],
               ],
             ),
@@ -634,21 +845,25 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
 
   Widget summary() {
     final display = _InvoiceDisplay(context, w);
+    final stage = _TransferStage.of(doc);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         gap(15),
         label(display.party(doc), size: 16, weight: FontWeight.w700, lines: 3),
-        gap(4),
-        label(
-          [
-            if (!doc.missingDate) date(doc.time),
-            display.status(doc),
-            if (!doc.transfer) display.branch(doc.to),
-          ].where((s) => s.isNotEmpty).join('  ·  '),
-          color: muted,
-          lines: 2,
-        ),
+        if (stage == null || !doc.missingDate) ...[
+          gap(4),
+          label(
+            [
+              if (!doc.missingDate) date(doc.time),
+              if (stage != null && doc.hasInvoiceDate) _transferAge(w, doc),
+              if (stage == null || editing) display.status(doc),
+              if (!doc.transfer) display.branch(doc.to),
+            ].where((s) => s.isNotEmpty).join('  ·  '),
+            color: muted,
+            lines: 2,
+          ),
+        ],
         if (doc.note.isNotEmpty) ...[
           gap(8),
           Text(doc.note, style: txt(13, FontWeight.w400, muted)),
@@ -714,17 +929,87 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
               label: Text(t('Retry', 'Дахин оролдох')),
             ),
           ),
-        ] else if (doc.remote && doc.transfer && !canEdit && !editing)
-          Text(
-            doc.returnedTransfer && doc.from != branch
-                ? t(
-                    'To edit this returned transfer, switch to the sending branch.',
-                    'Буцаагдсан шилжүүлгийг засахын тулд илгээсэн салбарыг сонгоно уу.',
+        ] else if (stage != null && !editing) ...[
+          if (stage.awaitingDispatch &&
+              !dispatchPending &&
+              doc.selectedTransferLots &&
+              !doc.transferLotsSupported)
+            Text(
+              t(
+                'The order keeps the selected lot and expiry. Update the server before dispatching from Warehouse or POS.',
+                'Сонгосон цуврал, хугацаа захиалгад хадгалагдсан. Агуулах эсвэл POS-оос зарлага гаргахын өмнө серверээ шинэчилнэ үү.',
+              ),
+              style: txt(14, FontWeight.w700, amber),
+            )
+          else if (stage.awaitingDispatch && dispatchPending)
+            Text(
+              t(
+                'Waiting for dispatch confirmation. Check the status before taking any other action.',
+                'Зарлагын баталгаажуулалт хүлээгдэж байна. Дараагийн үйлдлээс өмнө төлөв шалгана уу.',
+              ),
+              style: txt(14, FontWeight.w700, amber),
+            )
+          else
+            stage.notice(w, doc),
+          if (stage.awaitingDispatch || stage.dispatched)
+            _TransferTrackingPanel(
+              w: w,
+              stage: stage,
+              comparison: sameScope
+                  ? comparison
+                  : TransferComparison.unavailable,
+            ),
+          if (stage.awaitingDispatch && sendingBranch) ...[
+            if (!_canShipOrder(session!.access))
+              Text(
+                t(
+                  'Dispatch requires the Зарлага гаргах permission.',
+                  'Зарлага гаргах эрх шаардлагатай.',
+                ),
+                style: txt(13, FontWeight.w600, amber),
+              ),
+            Wrap(
+              spacing: 10,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (dispatchPending)
+                  OutlinedButton.icon(
+                    key: const ValueKey('transfer-check-status'),
+                    onPressed: busy ? null : () => dispatch(checkOnly: true),
+                    icon: const Icon(Icons.refresh, size: 18),
+                    label: Text(t('Check status', 'Төлөв шалгах')),
                   )
-                : t(
-                    'POS allows edits only for returned orders in the sending branch.',
-                    'Зөвхөн илгээсэн салбарын буцаагдсан POS захиалгыг засах боломжтой.',
+                else if (_canShipOrder(session!.access) &&
+                    transferReceiptId(doc.remoteId) != null)
+                  FilledButton.icon(
+                    key: const ValueKey('transfer-dispatch'),
+                    onPressed: busy ? null : () => dispatch(),
+                    icon: const Icon(Icons.local_shipping_outlined, size: 18),
+                    label: Text(t('Review dispatch', 'Зарлага гаргах')),
                   ),
+                if (!dispatchPending &&
+                    (!doc.selectedTransferLots || doc.transferLotsSupported))
+                  TextButton.icon(
+                    key: const ValueKey('transfer-pos-help'),
+                    onPressed: busy
+                        ? null
+                        : () => _showPosDispatch(context, w, doc),
+                    icon: const Icon(Icons.help_outline_rounded, size: 18),
+                    label: Text(
+                      t('Where in POS?', 'POS-оос хэрхэн гаргах вэ?'),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ] else if (doc.generatedTransferReceipt ||
+            doc.remote && doc.transfer && doc.showIncoming)
+          Text(
+            t(
+              'This receipt was created from an internal transfer. Open Transfers to check the sending order.',
+              'Энэ орлого дотоод шилжүүлгээс үүссэн. Илгээсэн захиалгыг Шилжүүлэг хэсгээс шалгана уу.',
+            ),
             style: txt(13, FontWeight.w500, muted),
           )
         else if (doc.isNegativeStock)
@@ -749,7 +1034,9 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
           gap(8),
           label(
             t(
-              'Products · ${doc.lines.length} lines',
+              doc.lines.length == 1
+                  ? 'Products · 1 line'
+                  : 'Products · ${doc.lines.length} lines',
               'Бараа · ${doc.lines.length} мөр',
             ),
             size: 13,
@@ -848,12 +1135,14 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
                       tooltip: MaterialLocalizations.of(context)
                           .closeButtonTooltip,
                       onPressed: busy ? null : () => Navigator.pop(context),
-                      icon: const Icon(Icons.close_rounded, color: muted),
+                      icon: Icon(Icons.close_rounded, color: muted),
                     ),
                   ],
                 ),
               ),
-              const Divider(height: 1, color: line),
+              Divider(height: 1, color: line),
+              if (busy && !editing && ModalRoute.isCurrentOf(context) == true)
+                const LinearProgressIndicator(),
               Expanded(
                 child: WarehousePages(
                   w: w,
@@ -945,9 +1234,9 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
                                     ),
                               color: muted,
                             ),
-                            if (!doc.isNegativeStock)
+                            if (doc.transfer)
                               label(
-                                _invoiceCost(doc),
+                                _transferTotal(doc),
                                 size: 17,
                                 weight: FontWeight.w800,
                               ),

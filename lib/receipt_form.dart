@@ -26,6 +26,25 @@ class _ReceiptFormState extends State<_ReceiptForm> {
   late String invoiceDay = today;
   final area = ScrollController();
   String brand = '';
+  String reviewVendor = '';
+  SupplierLayout? reviewLayout;
+  PurchaseHistory? _references;
+  (InvoiceBook, StockBook, String, String)? _purchaseKey;
+  PurchaseHistory get references {
+    final key = (w.invoices, w.book, invoiceDay, scope);
+    if (_purchaseKey != key) {
+      _references = PurchaseHistory(
+        w.invoices.incoming(w.branch),
+        w.book,
+        w.branch,
+        w.connected ? w.branchIds[w.branch] ?? '' : null,
+        _invoiceDay(invoiceDay) ?? DateTime.now(),
+      );
+      _purchaseKey = key;
+    }
+    return _references!;
+  }
+
   Future<String>? status;
 
   void readerChanged() => update(() {
@@ -86,8 +105,11 @@ class _ReceiptFormState extends State<_ReceiptForm> {
 
   Map<String, dynamic> snapshot() => {
     'brandFilter': brand,
+    if (reviewVendor.isNotEmpty) 'reviewVendor': reviewVendor,
+    'reviewLayout': ?reviewLayout?.toJson(),
     'printedSupplier': draft.supplier,
     'manufacturer': draft.manufacturer,
+    'pricing': draft.pricing.toJson(),
     'source': source,
     'raw': raw,
     'text': original.text,
@@ -99,6 +121,7 @@ class _ReceiptFormState extends State<_ReceiptForm> {
         {
           'source': r.source,
           'printedRef': r.printedRef,
+          'suggestedRef': ?r.suggestedRef,
           'description': r.description,
           'ref': r.ref,
           'variant': matched(r)?.id,
@@ -110,7 +133,9 @@ class _ReceiptFormState extends State<_ReceiptForm> {
           'minimum': r.minimum,
           'lot': r.lot,
           'price': r.price,
+          'invoicePrice': r.invoicePrice,
           'salePrice': r.salePrice,
+          if (r.saleGross != null) 'saleGross': r.saleGross,
           'expiry': r.expiry,
           'shelf': r.shelf,
         },
@@ -140,6 +165,11 @@ class _ReceiptFormState extends State<_ReceiptForm> {
 
   void loadSnapshot(Map data) {
     draft = ReceiptDraft();
+    reviewVendor = data['reviewVendor'] is String ? data['reviewVendor'] : '';
+    reviewLayout = SupplierLayout.read(data['reviewLayout']);
+    if (data['pricing'] is Map) {
+      draft.pricing = InvoicePricing.fromJson(data['pricing']);
+    }
     number.text = draft.number = data['number'] ?? '';
     invoiceDay = data['invoiceDate'] ?? today;
     draft.supplier = data['printedSupplier'] ?? data['supplier'] ?? '';
@@ -163,6 +193,9 @@ class _ReceiptFormState extends State<_ReceiptForm> {
         ReceiptRow()
           ..source = j['source']
           ..printedRef = j['printedRef']
+          ..suggestedRef = j['suggestedRef'] is String
+              ? j['suggestedRef']
+              : null
           ..description = j['description']
           ..ref = spec?.ref ?? ''
           ..parent = w.book.products
@@ -175,7 +208,10 @@ class _ReceiptFormState extends State<_ReceiptForm> {
           ..minimum = j['minimum']
           ..lot = j['lot']
           ..price = j['price']
+          ..invoicePrice =
+              j['invoicePrice'] ?? (j['source'] != '' ? j['price'] : '')
           ..salePrice = j['salePrice'] ?? ''
+          ..saleGross = spec == null ? null : int.tryParse('${j['saleGross']}')
           ..expiry = j['expiry']
           ..shelf = j['shelf'],
       );
@@ -196,6 +232,8 @@ class _ReceiptFormState extends State<_ReceiptForm> {
           : brandOf(widget.variant!.product);
       original.clear();
       source = raw = error = '';
+      reviewVendor = '';
+      reviewLayout = null;
       expanded = false;
       final row = ReceiptRow();
       if (widget.variant != null) {
@@ -259,6 +297,12 @@ class _ReceiptFormState extends State<_ReceiptForm> {
   }
 
   bool validateHeader() {
+    try {
+      draft.quote();
+    } on PricingIssue catch (issue) {
+      setState(() => error = t(issue.en, issue.mn));
+      return false;
+    }
     if (finished || busy || uncertain) return false;
     if (_invoiceDay(invoiceDay) == null) {
       setState(
@@ -387,6 +431,7 @@ class _ReceiptFormState extends State<_ReceiptForm> {
         w.branch,
         reserved: w.counts.reservedLots,
         invoiceDate: _invoiceDay(invoiceDay),
+        requireSalePrice: w.connected,
       );
       final connected = w.connected;
       if (connected) {
@@ -394,17 +439,17 @@ class _ReceiptFormState extends State<_ReceiptForm> {
         try {
           final user = w.session;
           final site = w.branchIds[w.branch];
-          final savedId = await _savingOnline(
+          final submission = await _savingOnline(
             context,
             w,
-            (source) => ConnectedActions(source).receive(next, inv),
+            (source) => ConnectedActions(source)._receive(next, inv),
           );
           if (site == null ||
               user != w.session ||
               site != w.branchIds[w.branch]) {
             return;
           }
-          w._awaitingReceipts[(site, inv.number, inv.supplier)] = savedId;
+          w._awaitingReceipts[(site, inv.number, inv.supplier)] = submission;
         } on InvoiceSignInExpired {
           w.signOut();
           return;
@@ -424,7 +469,7 @@ class _ReceiptFormState extends State<_ReceiptForm> {
       w.saveDraft(draftKey, null);
       w.closeArrival(widget.pending, 'received');
       if (!connected) w.book = next;
-      w.learnReviewed(draft.rows);
+      _saveMatches();
       w.commit();
       Navigator.pop(context, inv);
       if (connected) {
@@ -447,8 +492,8 @@ class _ReceiptFormState extends State<_ReceiptForm> {
               )
             : msg.startsWith('sale-')
             ? t(
-                'Check the sale price on line $index. Use one sale price per variant.',
-                '$index-р мөрийн зарах үнийг шалгана уу. Нэг хувилбарт нэг үнэ оруулна уу.',
+                'Check the sale price on line $index. Use one sale price per lot.',
+                '$index-р мөрийн зарах үнийг шалгана уу. Нэг цувралд нэг үнэ оруулна уу.',
               )
             : msg.startsWith('expiry-')
             ? t(
@@ -456,14 +501,15 @@ class _ReceiptFormState extends State<_ReceiptForm> {
                 '$index-р мөрийн хугацаа өмнөх цувралтай зөрж байна.',
               )
             : t(
-                'Check line $index. Choose a variant, enter quantity, MNT cost and shelf, and check the expiry date.',
-                '$index-р мөрийн хувилбар, тоо, үнэ, тавиур, хугацааг шалгана уу.',
+                'Check the variant, quantity, invoice price, shelf and expiry on line $index.',
+                '$index-р мөрийн хувилбар, тоо, падааны үнэ, тавиур, хугацааг шалгана уу.',
               ),
       );
     }
   }
 
   bool get hasWork =>
+      draft.pricing.enabled ||
       number.text.isNotEmpty ||
       invoiceDay != today ||
       brand.isNotEmpty ||
@@ -483,7 +529,7 @@ class _ReceiptFormState extends State<_ReceiptForm> {
             l.expiry.isNotEmpty ||
             (w.connected ? l.shelf.isNotEmpty : l.shelf != 'R-01'),
       );
-  Future<void> match() async {
+  Future<void> match({bool arrange = false}) async {
     if (original.text.trim().isEmpty) return;
     if (number.text.isNotEmpty || hasLines) {
       final ok = await showDialog<bool>(
@@ -510,7 +556,32 @@ class _ReceiptFormState extends State<_ReceiptForm> {
       );
       if (ok != true || !mounted) return;
     }
-    final next = ReceiptDraft.parse(original.text, w.book, w.branch, raw: raw);
+    final text = original.text;
+    final table = SupplierTable.scan(text);
+    final vendor = table?.supplier ?? SupplierTable.vendor(text);
+    final saved = w.matchingActive && table != null
+        ? reviews.previousLayout(scope, table)
+        : null;
+    SupplierLayout? layout;
+    if (arrange && table == null) {
+      update(
+        () => error = t(
+          'Use a table with the same columns on every row, separated by tabs, pipes or semicolons.',
+          'Мөр бүр ижил тооны баганатай байна. Таб, босоо зураас эсвэл цэгтэй таслалаар тусгаарлана уу.',
+        ),
+      );
+      return;
+    }
+    if (table != null && (arrange || saved != null || table.needsMapping)) {
+      layout = await _editSupplierLayout(context, w, table, saved);
+      if (!mounted || layout == null) return;
+    }
+    final next = ReceiptDraft.parse(
+      layout == null ? text : table!.convert(layout),
+      w.book,
+      w.branch,
+      raw: raw,
+    );
     if (next.rows.isEmpty) {
       update(
         () => error = t('No product lines found.', 'Барааны мөр олдсонгүй.'),
@@ -518,10 +589,28 @@ class _ReceiptFormState extends State<_ReceiptForm> {
       return;
     }
     update(() {
+      next.pricing.enabled = draft.pricing.enabled;
+      final previous = number.text.trim().toUpperCase();
+      if (draft.pricing.enabled &&
+          (previous.isEmpty || previous == next.number.trim().toUpperCase())) {
+        final importedCurrency = next.pricing.currency;
+        next.pricing = draft.pricing;
+        if (importedCurrency != next.pricing.currency) {
+          next.pricing.currency = importedCurrency;
+          next.pricing.rate = '';
+        }
+      }
       draft = next;
+      reviewVendor = vendor;
+      reviewLayout = layout;
       number.text = next.number;
       // The invoice can span manufacturers even if the previous draft was filtered.
       brand = '';
+      for (final row in draft.rows) {
+        row.suggestedRef = row.ref.isNotEmpty
+            ? row.ref
+            : _recommend(row)?.ref ?? '';
+      }
       error = '';
       expanded = false;
     });
@@ -641,10 +730,21 @@ class _ReceiptFormState extends State<_ReceiptForm> {
               title: const Text('Windows OCR'),
               children: [SelectableText(raw, style: txt(12))],
             ),
-          TextButton(
-            onPressed: match,
-            key: const ValueKey('match-lines'),
-            child: Text(t('Match variants', 'Хувилбар тулгах')),
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            children: [
+              TextButton.icon(
+                onPressed: busy ? null : () => match(arrange: true),
+                key: const ValueKey('arrange-columns'),
+                icon: const Icon(Icons.view_column_outlined, size: 19),
+                label: Text(t('Arrange columns', 'Багана тохируулах')),
+              ),
+              TextButton(
+                onPressed: busy ? null : match,
+                key: const ValueKey('match-lines'),
+                child: Text(t('Match variants', 'Хувилбар тулгах')),
+              ),
+            ],
           ),
         ],
       ],
@@ -768,6 +868,10 @@ class _ReceiptFormState extends State<_ReceiptForm> {
   String get receiptSupplier =>
       brand.isEmpty ? draft.supplierFor(w.book) : brand;
   String get actualBrand => brand == unbranded ? '' : brand;
+  // A selected brand is a picker filter. Keep the printed manufacturer
+  // constraint even if that filter is later changed or cleared.
+  String get matchManufacturer =>
+      draft.manufacturer.trim().isEmpty ? actualBrand : draft.manufacturer;
   String brandOf(Product p) =>
       p.manufacturer.trim().isEmpty ? unbranded : p.manufacturer.trim();
   bool includesProduct(Product p) =>
@@ -883,10 +987,12 @@ class _ReceiptFormState extends State<_ReceiptForm> {
   void clearChoice(ReceiptRow r, {Product? parent}) {
     r.parent = parent;
     r.ref = '';
+    r.saleGross = null;
     r.revision++;
     r.confirmed = false;
     if (r.source.isEmpty) {
-      r.salePrice = r.price = r.lot = r.minimum = r.expiry = '';
+      r.invoicePrice = r.salePrice = r.price = r.lot = r.minimum = r.expiry =
+          '';
       r.shelf = 'R-01';
     }
   }
@@ -959,8 +1065,8 @@ class _ReceiptFormState extends State<_ReceiptForm> {
             scanner: w,
             title: t('Product', 'Бараа'),
             hint: t(
-              'Search name, REF or barcode',
-              'Нэр, REF эсвэл баркод хайх',
+              'Search name, REF or lot number',
+              'Нэр, REF эсвэл цувралын дугаараар хайх',
             ),
             value: current?.id ?? '',
             mn: w.mn,
@@ -1190,8 +1296,15 @@ class _ReceiptFormState extends State<_ReceiptForm> {
     );
   }
 
-  Widget row(ReceiptRow line, int i, double width, String lotCode) {
-    final spec = w.book.variants.where((v) => v.ref == line.ref).firstOrNull;
+  Widget row(
+    ReceiptRow line,
+    int i,
+    double width,
+    String lotCode,
+    CalculatedPrice? quoted,
+    int quantityForVariant,
+  ) {
+    final spec = matched(line);
     final gapSize = width < 430 ? 10.0 : 12.0;
     final cellWidth =
         (width - 2 * 14 - (width >= 650 ? 3 : 1) * gapSize) /
@@ -1219,9 +1332,7 @@ class _ReceiptFormState extends State<_ReceiptForm> {
           ),
         ),
         keyboardType: numeric ? TextInputType.number : TextInputType.text,
-        inputFormatters: numeric
-            ? [FilteringTextInputFormatter.digitsOnly]
-            : [],
+        inputFormatters: numeric ? [_receiptInteger] : [],
         onChanged: (v) => update(() {
           change(v.trim());
           error = '';
@@ -1229,9 +1340,8 @@ class _ReceiptFormState extends State<_ReceiptForm> {
       ),
     );
     final picker = chooseProduct(line, i);
-    final suggestion = w.trainingActive
-        ? w.learning.suggest(line, w.book)
-        : null;
+    final useModel = w.trainingActive && w.learning.active != null;
+    final suggestion = _recommend(line);
     final learned =
         suggestion != null &&
             includesProduct(suggestion.product) &&
@@ -1265,20 +1375,24 @@ class _ReceiptFormState extends State<_ReceiptForm> {
                   weight: FontWeight.w700,
                 ),
               ),
-              label(cash(line.amount), weight: FontWeight.w700),
+              if (line.salePrice.isNotEmpty)
+                label(cash(sellingTotal(line)), weight: FontWeight.w700),
               IconButton(
                 tooltip: t('Remove line', 'Мөр хасах'),
                 onPressed: () => update(() => draft.rows.remove(line)),
-                icon: const Icon(Icons.delete_outline, size: 19, color: muted),
+                icon: Icon(Icons.delete_outline, size: 19, color: muted),
               ),
             ],
           ),
           if (line.source.isNotEmpty) reviewState(line, spec, i),
-          if (line.source.isNotEmpty && line.price.isEmpty) ...[
+          _compareLine(line, i, spec, quoted, quantityForVariant),
+          if (!draft.pricing.enabled &&
+              line.source.isNotEmpty &&
+              line.price.isEmpty) ...[
             Text(
               t(
-                'Enter the unit cost in MNT. Foreign amounts require manual conversion.',
-                'Нэгжийн өртгийг төгрөгөөр оруулна уу. Гадаад валютын дүнг гараар хөрвүүлнэ.',
+                'Turn on AI pricing to check the invoice price and currency.',
+                'AI үнэ тооцооллыг асааж падааны үнэ, валютыг шалгана уу.',
               ),
               style: txt(12, FontWeight.w500, amber),
             ),
@@ -1290,15 +1404,21 @@ class _ReceiptFormState extends State<_ReceiptForm> {
               child: OutlinedButton.icon(
                 key: ValueKey('learned-$i'),
                 icon: const Icon(Icons.auto_awesome_outlined, size: 17),
-                onPressed: () => update(() {
-                  final price = line.price;
-                  line.select(learned, w.book, w.branch);
-                  line.price = price;
-                  line.revision++;
-                  line.confirmed = false;
-                }),
+                onPressed: busy
+                    ? null
+                    : () => update(() {
+                        final price = line.price;
+                        line.select(learned, w.book, w.branch);
+                        line.price = price;
+                        line.revision++;
+                        line.confirmed = false;
+                      }),
                 label: Text(
-                  '${t("Use learned match", "Сурсан хувилбар сонгох")} · ${learned.ref} · ${learned.product.name} · ${learned.label}',
+                  '${line.ref.isNotEmpty
+                      ? t("Use previous correction", "Өмнөх засварыг ашиглах")
+                      : useModel
+                      ? t("Use AI suggestion", "AI санал сонгох")
+                      : t("Use reviewed match", "Шалгасан хувилбар сонгох")} · ${brandOf(learned.product)} · ${learned.ref} · ${learned.product.name} · ${learned.label}',
                   maxLines: 3,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -1355,28 +1475,20 @@ class _ReceiptFormState extends State<_ReceiptForm> {
                   (v) => line.minimum = v,
                   numeric: true,
                 ),
-              _CostFields(
-                key: ValueKey((line.ref, i, line.revision)),
-                w: w,
-                row: line,
-                width: cellWidth,
-                spacing: gapSize,
-                index: i,
-                changed: () => update(() => error = ''),
-              ),
-              _CostFields(
+              if (draft.pricing.enabled)
+                ...calculatedFields(line, i, cellWidth, quoted),
+              _SaleFields(
                 key: ValueKey(('sale', line.ref, i, line.revision)),
                 w: w,
                 row: line,
                 width: cellWidth,
                 spacing: gapSize,
                 index: i,
-                sale: true,
                 changed: () => update(() => error = ''),
               ),
               field(
                 'lot',
-                t('Lot number', 'Цуврал'),
+                w.barcodeLotLabel,
                 line.lot,
                 (v) => line.lot = v,
                 hint: lotCode,
@@ -1427,7 +1539,10 @@ class _ReceiptFormState extends State<_ReceiptForm> {
           if (line.lot.trim().isEmpty) ...[
             gap(7),
             label(
-              t('Auto lot · $lotCode', 'Автомат цуврал · $lotCode'),
+              t(
+                'Automatic lot number · $lotCode',
+                'Автомат цувралын дугаар · $lotCode',
+              ),
               color: muted,
               size: 12,
             ),
@@ -1442,7 +1557,33 @@ class _ReceiptFormState extends State<_ReceiptForm> {
   Widget build(BuildContext context) {
     final compact = MediaQuery.sizeOf(context).width < 610;
     final padding = compact ? 14.0 : 22.0;
+    InvoiceQuote? quote;
+    String? issue;
+    try {
+      quote = draft.quote();
+    } on PricingIssue catch (problem) {
+      issue = t(problem.en, problem.mn);
+    }
+    final complete =
+        draft.rows.isNotEmpty &&
+        draft.rows.every(
+          (r) => r.salePrice.isNotEmpty && r.quantity.isNotEmpty,
+        );
+    final saleTotal = draft.rows.fold<int>(
+      0,
+      (sum, line) => sum + sellingTotal(line),
+    );
+    final grossTotal = draft.rows.fold<int>(
+      0,
+      (sum, line) => sum + sellingTotal(line, gross: true),
+    );
     final missing = draft.rows.where((r) => r.ref.isEmpty).length;
+    // The earlier receipt groups all lots of a variant. Compare quantities
+    // across this invoice on the same basis, including off-page lines.
+    final totals = <String, int>{};
+    for (final r in draft.rows) {
+      totals[r.ref] = (totals[r.ref] ?? 0) + (int.tryParse(r.quantity) ?? 0);
+    }
     final blocked =
         busy ||
         uncertain ||
@@ -1482,7 +1623,7 @@ class _ReceiptFormState extends State<_ReceiptForm> {
                 ],
               ),
             ),
-            const Divider(height: 1, color: line),
+            Divider(height: 1, color: line),
             Expanded(
               child: SingleChildScrollView(
                 controller: area,
@@ -1546,12 +1687,23 @@ class _ReceiptFormState extends State<_ReceiptForm> {
                     gap(16),
                     importer(),
                     gap(17),
+                    if (widget.incoming ||
+                        draft.pricing.enabled ||
+                        draft.rows.any((r) => r.source.isNotEmpty)) ...[
+                      KeyedSubtree(
+                        key: ObjectKey(draft),
+                        child: pricingPanel(quote, issue),
+                      ),
+                      gap(16),
+                    ],
                     if (draft.rows.any((r) => r.source.isNotEmpty)) ...[
+                      if (reviewVendor.isNotEmpty) _reviewHeader(),
                       summary(),
-                      if (w.trainingActive)
+                      if (w.matchingActive)
                         Align(
                           alignment: Alignment.centerLeft,
                           child: TextButton.icon(
+                            key: const ValueKey('save-reviewed-matches'),
                             onPressed:
                                 busy ||
                                     w.learning.busy ||
@@ -1560,7 +1712,7 @@ class _ReceiptFormState extends State<_ReceiptForm> {
                                     )
                                 ? null
                                 : () {
-                                    w.learnReviewed(draft.rows);
+                                    _saveMatches();
                                     update(() {});
                                   },
                             icon: const Icon(
@@ -1569,8 +1721,8 @@ class _ReceiptFormState extends State<_ReceiptForm> {
                             ),
                             label: Text(
                               t(
-                                'Learn reviewed matches',
-                                'Шалгасан тулгалтаас сурах',
+                                'Save reviewed matches',
+                                'Шалгасан тулгалтыг хадгалах',
                               ),
                             ),
                           ),
@@ -1580,8 +1732,8 @@ class _ReceiptFormState extends State<_ReceiptForm> {
                     label(
                       widget.incoming
                           ? t(
-                              'Save expected quantities now. Confirm the actual quantities, costs and shelves when the delivery arrives.',
-                              'Хүлээгдэж буй тоог хадгална уу. Бараа ирэхэд бодит тоо, өртөг, тавиурыг шалгаж батална уу.',
+                              'Save expected quantities now. Check selling prices and shelves when the delivery arrives.',
+                              'Ирэх барааны тоог хадгална уу. Бараа ирэхэд зарах үнэ, тавиурыг шалгаж батална уу.',
                             )
                           : t(
                               'Review each line before receiving stock.',
@@ -1602,7 +1754,14 @@ class _ReceiptFormState extends State<_ReceiptForm> {
                         builder: (page) => Column(
                           children: [
                             for (final (i, r) in page)
-                              row(r, i, b.maxWidth, codes[i]),
+                              row(
+                                r,
+                                i,
+                                b.maxWidth,
+                                codes[i],
+                                quote?.lines[i],
+                                totals[r.ref] ?? 0,
+                              ),
                           ],
                         ),
                       ),
@@ -1617,7 +1776,7 @@ class _ReceiptFormState extends State<_ReceiptForm> {
                 ),
               ),
             ),
-            const Divider(height: 1, color: line),
+            Divider(height: 1, color: line),
             if (error.isNotEmpty)
               Padding(
                 padding: EdgeInsets.fromLTRB(padding, 8, padding, 0),
@@ -1633,8 +1792,8 @@ class _ReceiptFormState extends State<_ReceiptForm> {
                       children: [
                         label(
                           t(
-                            'Excl. VAT  ${cash(draft.total)}',
-                            'НӨАТ-гүй  ${cash(draft.total)}',
+                            'Sale excl. VAT  ${complete ? cash(saleTotal) : '—'}',
+                            'НӨАТ-гүй үнэ  ${complete ? cash(saleTotal) : '—'}',
                           ),
                           weight: FontWeight.w800,
                           size: 15,
@@ -1642,8 +1801,8 @@ class _ReceiptFormState extends State<_ReceiptForm> {
                         ),
                         label(
                           t(
-                            'Incl. VAT  ${cash(withVat(draft.total))}',
-                            'НӨАТ-тай  ${cash(withVat(draft.total))}',
+                            'Incl. VAT  ${complete ? cash(grossTotal) : '—'}',
+                            'НӨАТ-тай  ${complete ? cash(grossTotal) : '—'}',
                           ),
                           color: muted,
                           size: 12,
@@ -1721,9 +1880,8 @@ class _ReceiptFormState extends State<_ReceiptForm> {
   }
 }
 
-class _CostFields extends StatefulWidget {
-  const _CostFields({
-    this.sale = false,
+class _SaleFields extends StatefulWidget {
+  const _SaleFields({
     super.key,
     required this.w,
     required this.row,
@@ -1734,18 +1892,26 @@ class _CostFields extends StatefulWidget {
   });
   final Workspace w;
   final ReceiptRow row;
-  final bool sale;
   final double width, spacing;
   final int index;
   final VoidCallback changed;
   @override
-  State<_CostFields> createState() => _CostState();
+  State<_SaleFields> createState() => _SaleFieldsState();
 }
 
-class _CostState extends State<_CostFields> {
-  String get initial => widget.sale ? widget.row.salePrice : widget.row.price;
+// Reject the whole edit so an invalid pasted price or quantity cannot be
+// silently multiplied by stripping a decimal point or minus sign.
+final _receiptInteger = TextInputFormatter.withFunction(
+  (before, after) =>
+      RegExp(r'^\d{0,10}$').hasMatch(after.text) ? after : before,
+);
+
+class _SaleFieldsState extends State<_SaleFields> {
+  String get initial => widget.row.salePrice;
   late final net = TextEditingController(text: initial);
-  late final gross = TextEditingController(text: convert(initial, true));
+  late final gross = TextEditingController(
+    text: widget.row.saleGross?.toString() ?? convert(initial, true),
+  );
   String convert(String value, bool add) {
     final amount = int.tryParse(value);
     if (amount == null) return '';
@@ -1766,25 +1932,18 @@ class _CostState extends State<_CostFields> {
       width: widget.width,
       child: TextField(
         key: ValueKey(
-          'receipt-${widget.sale ? "sale-" : ""}${incl ? "gross" : "cost"}-${widget.index}',
+          'receipt-sale-${incl ? "gross" : "cost"}-${widget.index}',
         ),
         controller: incl ? gross : net,
         style: txt(13),
         keyboardType: TextInputType.number,
-        inputFormatters: [
-          FilteringTextInputFormatter.digitsOnly,
-          LengthLimitingTextInputFormatter(10),
-        ],
+        inputFormatters: [_receiptInteger],
         decoration: InputDecoration(
           suffixText: 'MNT',
           suffixStyle: txt(10, FontWeight.w600, muted),
-          labelText: widget.sale
-              ? (incl
-                    ? t('Sale incl. VAT', 'НӨАТ-тай үнэ')
-                    : t('Sale excl. VAT', 'НӨАТ-гүй үнэ'))
-              : incl
-              ? t('Cost incl. VAT', 'НӨАТ-тай өртөг')
-              : t('Cost excl. VAT', 'НӨАТ-гүй өртөг'),
+          labelText: incl
+              ? t('Sale incl. VAT', 'НӨАТ-тай үнэ')
+              : t('Sale excl. VAT', 'НӨАТ-гүй үнэ'),
           contentPadding: const EdgeInsets.symmetric(
             horizontal: 10,
             vertical: 15,
@@ -1796,11 +1955,8 @@ class _CostState extends State<_CostFields> {
           } else {
             gross.text = convert(s, true);
           }
-          if (widget.sale) {
-            widget.row.salePrice = net.text;
-          } else {
-            widget.row.price = net.text;
-          }
+          widget.row.salePrice = net.text;
+          if (incl) widget.row.saleGross = int.tryParse(s);
           widget.changed();
         },
       ),
@@ -1883,7 +2039,7 @@ class _LineScannerState extends State<_LineScanner> {
               tooltip: t('Add scan', 'Уншуулах'),
               onPressed: submit,
             ),
-            labelText: t('Scan barcode, REF or lot', 'Баркод, REF, цуврал'),
+            labelText: t('Scan lot number or REF', 'Цувралын дугаар эсвэл REF'),
             hintText: t('Code + Enter', 'Код + Enter'),
           ),
         ),

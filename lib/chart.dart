@@ -6,10 +6,9 @@ import 'package:material_ui/material_ui.dart';
 import 'invoices.dart';
 import 'stock.dart';
 
-const _incoming = Color(0xFF315DC7);
-const _outgoing = Color(0xFF109F91);
-const _ink = Color(0xFF162941);
-const _label = TextStyle(
+const _incoming = Color(0xFF2459DC);
+const _outgoing = Color(0xFF099C91);
+const _baseLabel = TextStyle(
   fontSize: 11,
   height: 1,
   fontWeight: FontWeight.w500,
@@ -46,6 +45,10 @@ class _Day {
 }
 
 class _MovementChartState extends State<MovementChart> {
+  Color get _ink => Theme.of(context).colorScheme.onSurface;
+  TextStyle get _label => _baseLabel.copyWith(
+    color: Theme.of(context).colorScheme.onSurfaceVariant,
+  );
   int _days = 7;
   final _number = NumberFormat.decimalPattern('en_US');
 
@@ -119,20 +122,27 @@ class _MovementChartState extends State<MovementChart> {
             style: _label.copyWith(fontSize: 12, color: _ink),
           ),
           const SizedBox(width: 5),
-          const Icon(Icons.keyboard_arrow_down_rounded, size: 16, color: _ink),
+          Icon(Icons.keyboard_arrow_down_rounded, size: 16, color: _ink),
         ],
       ),
     ),
   );
 
-  Widget _legend(Color color, String text) => Row(
+  Widget _legend(Color color, String text, int total) => Row(
     mainAxisSize: MainAxisSize.min,
     children: [
       Icon(Icons.circle, size: 9, color: color),
       const SizedBox(width: 6),
+      Text(text, style: _label.copyWith(fontSize: 12)),
+      const SizedBox(width: 5),
       Text(
-        text,
-        style: _label.copyWith(fontSize: 12, color: const Color(0xFF54627A)),
+        _number.format(total),
+        key: ValueKey(color == _incoming ? 'period-received' : 'period-issued'),
+        style: _label.copyWith(
+          fontSize: 13,
+          fontWeight: FontWeight.w700,
+          color: _ink,
+        ),
       ),
     ],
   );
@@ -157,7 +167,7 @@ class _MovementChartState extends State<MovementChart> {
                   _documents
                       ? (widget.mn ? 'Баримтын тоо' : 'Documents by date')
                       : (widget.mn ? 'Барааны хөдөлгөөн' : 'Stock movement'),
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 17,
                     color: _ink,
                     fontWeight: FontWeight.w700,
@@ -174,8 +184,16 @@ class _MovementChartState extends State<MovementChart> {
           spacing: 20,
           runSpacing: 4,
           children: [
-            _legend(_incoming, _received),
-            _legend(_outgoing, _issued),
+            _legend(
+              _incoming,
+              _received,
+              days.fold<int>(0, (sum, d) => sum + d.received),
+            ),
+            _legend(
+              _outgoing,
+              _issued,
+              days.fold<int>(0, (sum, d) => sum + d.issued),
+            ),
           ],
         ),
         const SizedBox(height: 14),

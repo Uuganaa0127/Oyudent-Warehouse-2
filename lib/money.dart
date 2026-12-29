@@ -1,3 +1,8 @@
+const vatPercent = 10;
+int withVat(int net) => (net * (100 + vatPercent) + 50) ~/ 100;
+int withoutVat(int gross) =>
+    (gross * 100 + (100 + vatPercent) ~/ 2) ~/ (100 + vatPercent);
+
 /// Parses whole MNT amounts and grouped API values. Never remove an unknown
 /// currency code, since doing that would silently relabel a foreign amount.
 num? mntValue(String raw) {

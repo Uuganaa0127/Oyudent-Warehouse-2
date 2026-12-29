@@ -9,9 +9,11 @@ import 'package:oyudent_warehouse/stock.dart';
 
 class _FixtureDownloads extends SetupDownloads {
   final requested = <String>[];
+  int modelRequests = 0;
 
   @override
   Future<void> models(DownloadProgress progress) async {
+    modelRequests++;
     check();
   }
 
@@ -113,6 +115,27 @@ void main() {
     final second = await install(false, (_) async => true);
     expect(downloads.requested, isEmpty);
     expect(second.server, first.server);
+  });
+
+  test('Verifying a managed setup never starts another download', () async {
+    for (final cpu in [true, false]) {
+      final engine = LocalRuntime(root, cpu: cpu);
+      for (final works in [true, false]) {
+        downloads = _FixtureDownloads();
+        final check = AiSetup(
+          downloads: downloads,
+          probe: (runtime) async => works && identical(runtime, engine),
+        ).verify(engine, (stage, _) => steps.add(stage));
+        if (works) {
+          expect(await check, same(engine));
+        } else {
+          await expectLater(check, throwsFormatException);
+        }
+        expect(downloads.modelRequests, 0);
+        expect(downloads.requested, isEmpty);
+        expect(steps.last, cpu ? 'test-cpu' : 'test-gpu');
+      }
+    }
   });
 
   test('failed inference leaves the previous runtime selected', () async {

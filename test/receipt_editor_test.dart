@@ -124,17 +124,26 @@ void main() {
       final w = await api.open(t);
       expect(find.text('Glass tray'), findsWidgets);
       expect(find.text('A2 50 g'), findsOneWidget);
+      expect(find.textContaining('1,200.5 MNT'), findsNothing);
+      expect(find.textContaining('9,604 MNT'), findsNothing);
+      expect(find.textContaining('Sale excl. VAT  2,000 MNT'), findsWidgets);
+      expect(find.textContaining('Sale incl. VAT  2,200 MNT'), findsWidgets);
       final search = key('search-invoice-products');
       await t.enterText(search, 'LOT-1');
       await t.pumpAndSettle();
       expect(key('invoice-line-0'), findsNothing);
       expect(key('invoice-line-1'), findsOneWidget);
       await tap(t, key('edit-receipt'));
+      expect(key('edit-receipt-cost-0'), findsNothing);
+      expect(key('edit-receipt-cost-1'), findsNothing);
       final first = key('edit-receipt-quantity-0');
       expect(t.widget<TextFormField>(first).initialValue, '4');
       await t.enterText(first, '6');
       await t.enterText(key('edit-receipt-number'), 'NEW-12');
       await t.enterText(key('edit-receipt-lot-0'), 'REVISED-LOT');
+      await t.enterText(key('edit-receipt-expiry-0'), '2029-06-20');
+      await t.enterText(key('edit-receipt-net-0'), '3000');
+      await t.enterText(key('edit-receipt-gross-0'), '3300');
       await tap(t, key('save-edited-receipt'));
       expect(api.posts, isEmpty);
       await tap(t, key('confirm-edit-receipt'));
@@ -149,7 +158,11 @@ void main() {
       expect(a['product_variant_id'], 'V0');
       expect(a['product_id'], 'P0');
       expect(a['unit_cost'], 1200.5);
-      expect(a['expiration_date'], '2028-04-03 00:00');
+      expect(a['expiration_date'], '2029-06-20 00:00');
+      expect(a['net_unit_price'], 3000);
+      expect(a['gross_unit_price'], 3300);
+      expect(post['list'][1]['expiration_date'], '2028-04-03 00:00');
+      expect(post['list'][1]['net_unit_price'], 2000);
       expect(a['lines'].single, {
         'stock_id': 'stock-0',
         'warehouse_id': 'W1',
@@ -159,6 +172,36 @@ void main() {
       });
       expect(post['list'][1]['lines'].single['quantity'], 4);
       expect(w.invoices.incoming(w.branch).single.number, 'NEW-12');
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Restoring a receipt ignores obsolete cost edits and keeps selling prices',
+    (t) async {
+      final api = Server();
+      final w = await api.open(t, width: 360);
+      await tap(t, key('edit-receipt'));
+      await t.enterText(key('edit-receipt-net-0'), '2500');
+      await t.enterText(key('edit-receipt-gross-0'), '2750');
+      await tap(t, find.byTooltip('Close').last);
+      final fields = w.drafts.values.single['fields'] as Map;
+      fields['cost-0'] = '123';
+      fields['cost-1'] = '999';
+      final doc = w.invoices.incoming(w.branch).single;
+      await tap(t, key('invoice-${doc.id}'));
+      await tap(t, key('edit-receipt'));
+      expect(key('edit-receipt-cost-0'), findsNothing);
+      expect(w.drafts.values.single['fields'], {
+        'net-0': '2500',
+        'gross-0': '2750',
+      });
+      await tap(t, key('save-edited-receipt'));
+      await tap(t, key('confirm-edit-receipt'));
+      final rows = api.posts.single['list'] as List;
+      expect(rows.map((r) => r['unit_cost']), [1200.5, 1200.5]);
+      expect(rows.first['net_unit_price'], 2500);
+      expect(rows.first['gross_unit_price'], 2750);
       expect(t.takeException(), isNull);
     },
   );

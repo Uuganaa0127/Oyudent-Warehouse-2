@@ -75,6 +75,109 @@ void main() {
     )..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'))).load();
   });
 
+  testWidgets('Dashboard alert level stays on one site without stock writes', (
+    t,
+  ) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1360, 970);
+    addTearDown(t.view.reset);
+    final sent = <http.Request>[];
+    final w = Workspace(
+      StockBook.empty(),
+      apiClient: MockClient((r) async {
+        sent.add(r);
+        return fixture(r);
+      }),
+    );
+    w.enter(account: user('alerts'));
+    await t.pumpWidget(WarehouseApp(model: w));
+    await t.pumpAndSettle();
+    expect(find.text('Review counts'), findsNothing);
+    expect(find.text('Alert at ≤ 0'), findsOneWidget);
+    expect(find.text('1 product in stock'), findsOneWidget);
+    final loaded = sent.length;
+    await t.tap(find.byKey(const ValueKey('dash-limit')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('≤ 5 units'));
+    await t.pumpAndSettle();
+    expect(find.text('Alert at ≤ 5'), findsOneWidget);
+    expect(find.text('Medical 12'), findsOneWidget);
+    expect(w.items.single.minimum, 0);
+    expect(sent, hasLength(loaded));
+    await t.tap(find.text('Low stock'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('1 matching product'), findsOneWidget);
+    await t.tap(find.text('Overview').first);
+    await t.pumpAndSettle();
+    w.chooseBranch(Branch.centech);
+    await t.pumpAndSettle();
+    expect(find.text('Alert at ≤ 0'), findsOneWidget);
+    w.chooseBranch(Branch.oyudent);
+    await t.pumpAndSettle();
+    expect(find.text('Alert at ≤ 5'), findsOneWidget);
+    expect(sent.map((r) => r.method), everyElement('GET'));
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets(
+    'Stock errors, partial balances and a successful overview refresh',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1360, 970);
+      addTearDown(t.view.reset);
+      var mode = 0;
+      final w = Workspace(
+        StockBook.empty(),
+        apiClient: MockClient((r) async {
+          if (r.url.path.endsWith('/order/get-available-stocks')) {
+            if (mode == 0) return http.Response('', 503);
+            if (mode == 1) {
+              return success([
+                {'quantity': 1.25, 'branch_id': 12},
+              ]);
+            }
+          }
+          return fixture(r);
+        }),
+      );
+      w.enter(
+        account: const LoginSession(
+          token: 'admin',
+          displayName: 'Test',
+          accountId: 'review',
+          access: {'roleCode': 'SUPER_ADMIN'},
+        ),
+      );
+      await t.pumpWidget(WarehouseApp(model: w));
+      await t.pumpAndSettle();
+      expect(find.text('Review counts'), findsOneWidget);
+      expect(w.lastStockRefresh, isNull);
+      expect(find.byKey(const ValueKey('dash-empty')), findsNothing);
+      await t.tap(find.text('Inventory').first);
+      await t.pumpAndSettle();
+      expect(find.text('No matching products'), findsNothing);
+      mode = 1;
+      await t.tap(find.text('Reload stock'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Overview').first);
+      await t.pumpAndSettle();
+      expect(find.textContaining('Partial stock totals'), findsOneWidget);
+      mode = 2;
+      await t.tap(find.byKey(const ValueKey('dash-refresh')));
+      await t.pumpAndSettle();
+      expect(find.textContaining('Partial stock totals'), findsNothing);
+      expect(w.lastStockRefresh, isNotNull);
+      expect(w.items.single.qty, 4);
+      for (final width in [320.0, 415.0, 930.0, 1280.0]) {
+        t.view.physicalSize = Size(width, 800);
+        w.mn = !w.mn;
+        w.changedView();
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull);
+      }
+    },
+  );
+
   testWidgets(
     'Same Flutter home after login, AI, branch changes and sign out. No stock writes.',
     (t) async {
@@ -97,6 +200,13 @@ void main() {
       expect(w.onlineError, isEmpty);
       expect(w.items.single.name, 'Medical 12');
       expect(w.items.single.qty, 4);
+      expect(w.lastStockRefresh, isNotNull);
+      int directoryReads() =>
+          sent.where((r) => r.url.path.endsWith('/branch/ref')).length;
+      expect(directoryReads(), 1);
+      await w.refreshInvoices();
+      await t.pumpAndSettle();
+      expect(directoryReads(), 2);
       expect(w.items.single.shelf, 'O-1-1');
       expect(w.branchIds.values, unorderedEquals(['12', '38']));
       expect(find.byTooltip('Reset demo'), findsNothing);

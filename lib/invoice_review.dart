@@ -163,11 +163,13 @@ class _LearningSettings extends StatelessWidget {
   Widget build(BuildContext context) {
     final l = w.learning, t = w.t;
     final model = l.active;
-    final count = l.examples.length;
+    final supported = w.hardware.trainer || w.engine != null;
+    final records = supported ? l.examples.entries : l.remembered;
+    final count = records.length;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Divider(height: 20, color: line),
+        Divider(height: 20, color: line),
         Row(
           children: [
             Expanded(
@@ -175,7 +177,12 @@ class _LearningSettings extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   label(
-                    t('Invoice matching', 'Падааны тулгалт'),
+                    supported
+                        ? t('Invoice matching', 'Падааны тулгалт')
+                        : t(
+                            'Remember reviewed matches',
+                            'Шалгасан тулгалтыг санах',
+                          ),
                     weight: FontWeight.w700,
                   ),
                   gap(3),
@@ -192,7 +199,7 @@ class _LearningSettings extends StatelessWidget {
             gap(10),
             Switch(
               key: const ValueKey('gpu-learning'),
-              value: w.trainingActive,
+              value: w.matchingActive,
               onChanged: disabled
                   ? null
                   : (v) {
@@ -206,27 +213,36 @@ class _LearningSettings extends StatelessWidget {
             ),
           ],
         ),
-        if (w.trainingActive) ...[
+        if (w.matchingActive) ...[
           gap(6),
+          _SupplierPerformance(w),
           if (l.busy) ...[const LinearProgressIndicator(), gap(4)],
-          Text(
-            l.busy
-                ? t(
-                    'Learning on this PC…',
-                    'Энэ компьютер дээр сургаж байна…',
-                  )
-                : l.failed
-                ? t(
-                    'Training failed. Previous matches are unchanged.',
-                    'Сургалт амжилтгүй. Өмнөх загварыг хэвээр үлдээлээ.',
-                  )
-                : t(
-                    '$count reviewed examples · ${model == null ? "No trained model yet" : "${model['rows'].length} trained"}',
-                    '$count шалгасан мөр · ${model == null ? "Загваргүй" : "${model['rows'].length} мөрөөр сургасан"}',
-                  ),
-            style: txt(12, FontWeight.w500, l.failed ? red : indigo),
-          ),
-          if (model != null && model['tested'] > 0)
+          if (count > 0 ||
+              l.suppliers.summaries(_supplierScope(w)).isEmpty ||
+              l.busy)
+            Text(
+              !supported
+                  ? t(
+                      '$count saved · Exact matches only',
+                      '$count хадгалсан · Зөвхөн яг таарсан тулгалт',
+                    )
+                  : l.busy
+                  ? t(
+                      'Learning on this PC…',
+                      'Энэ компьютер дээр сургаж байна…',
+                    )
+                  : l.failed
+                  ? t(
+                      'Training failed. Previous matches are unchanged.',
+                      'Сургалт амжилтгүй. Өмнөх загварыг хэвээр үлдээлээ.',
+                    )
+                  : t(
+                      '$count reviewed examples · ${model == null ? "No trained model yet" : "${model['rows'].length} trained"}',
+                      '$count шалгасан мөр · ${model == null ? "Загваргүй" : "${model['rows'].length} мөрөөр сургасан"}',
+                    ),
+              style: txt(12, FontWeight.w500, l.failed ? red : indigo),
+            ),
+          if (supported && model != null && model['tested'] > 0)
             Text(
               t(
                 "Held-out examples   AI ${model['correct']}/${model['tested']}  ·  Text similarity ${model['baseline']}/${model['tested']}",
@@ -239,11 +255,14 @@ class _LearningSettings extends StatelessWidget {
               spacing: 8,
               runSpacing: 2,
               children: [
-                TextButton.icon(
-                  icon: const Icon(Icons.model_training_rounded, size: 17),
-                  onPressed: l.busy || disabled ? null : () => w.trainMatcher(),
-                  label: Text(t('Train now', 'Сургах')),
-                ),
+                if (supported)
+                  TextButton.icon(
+                    icon: const Icon(Icons.model_training_rounded, size: 17),
+                    onPressed: l.busy || disabled
+                        ? null
+                        : () => w.trainMatcher(),
+                    label: Text(t('Train now', 'Сургах')),
+                  ),
                 TextButton(
                   onPressed: () => showDialog<void>(
                     context: context,
@@ -252,7 +271,7 @@ class _LearningSettings extends StatelessWidget {
                       child: WarehousePages(
                         w: w,
                         id: 'reviewed-matches',
-                        rows: l.examples.entries.toList().reversed.toList(),
+                        rows: records.toList().reversed.toList(),
                         resetKey: w.branch,
                         builder: (page) => Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -267,7 +286,7 @@ class _LearningSettings extends StatelessWidget {
                                     '—',
                                 color: indigo,
                               ),
-                              const Divider(height: 20, color: line),
+                              Divider(height: 20, color: line),
                             ],
                           ],
                         ),
@@ -276,7 +295,7 @@ class _LearningSettings extends StatelessWidget {
                   ),
                   child: Text(t('History', 'Түүх')),
                 ),
-                if (l.previous != null)
+                if (supported && l.previous != null)
                   TextButton(
                     onPressed: l.busy || disabled
                         ? null

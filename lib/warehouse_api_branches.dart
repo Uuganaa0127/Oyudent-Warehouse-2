@@ -56,6 +56,7 @@ List<String> directoryLabels(Map row) => [
 const _oyudent = {'oyudent', 'оюудент', 'оюдент'};
 const _centech = {
   'centech',
+  'sentech',
   'сэнтех',
   'сентех',
   'сентеч',

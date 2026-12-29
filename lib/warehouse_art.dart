@@ -5,6 +5,30 @@ import 'package:flutter/widgets.dart';
 typedef FloorCell = (int, int);
 typedef WallEdge = (int, int, bool); // x, y and whether it runs horizontally
 
+/// A printed address is independent of the warehouse and shelf IDs used by
+/// the API. Three-part and custom codes belong to older layouts.
+class ShelfAddress {
+  const ShelfAddress(this.prefix, this.section, this.shelf, this.level);
+  final String prefix;
+  final int section, shelf, level;
+  String get rack => '$prefix-$section-$shelf';
+  String get code => '$rack-$level';
+  static final _pattern = RegExp(
+    r'^([CO])-([1-9]\d*)-([1-9]\d*)-([1-9]\d*)$',
+    caseSensitive: false,
+  );
+
+  static ShelfAddress? parse(String code) {
+    final match = _pattern.firstMatch(code.trim());
+    if (match == null) return null;
+    final section = int.tryParse(match[2]!);
+    final shelf = int.tryParse(match[3]!);
+    final level = int.tryParse(match[4]!);
+    if (section == null || shelf == null || level == null) return null;
+    return ShelfAddress(match[1]!.toUpperCase(), section, shelf, level);
+  }
+}
+
 /// Persistent positions refer to physical shelf codes, never product IDs.
 /// Wall edges lie between bays so they cannot overlap a rack.
 class WarehousePlan {
@@ -41,6 +65,37 @@ class WarehousePlan {
   // Group a copy for the 3D scene only. Backend IDs, layout cells and
   // inventory continue to refer to the original individual addresses.
   final _columnsByRack = <String, List<String>>{};
+  // Project pre-existing, individually positioned addresses together without
+  // changing their stored floor cells. A missing level stays unselectable.
+  final _verticalByRack = <String, Map<int, String>>{};
+  static Map<String, Map<int, String>> _levelGroups(Iterable<String> names) {
+    final groups = <String, Map<int, String>>{};
+    final ambiguous = <String>{};
+    for (final name in names) {
+      final address = ShelfAddress.parse(name);
+      if (address == null) continue;
+      final group = groups[address.rack] ??= {};
+      if (group.containsKey(address.level) || address.level > 8) {
+        ambiguous.add(address.rack);
+      }
+      group[address.level] = name;
+    }
+    for (final key in ambiguous) {
+      groups.remove(key);
+    }
+    return groups;
+  }
+
+  bool hasVerticalLevels(String rack) =>
+      numbered.contains(rack) || _verticalByRack.containsKey(rack);
+
+  String? addressAt(String rack, int level) {
+    final projection = _verticalByRack[rack];
+    if (projection != null) return projection[level];
+    if (!numbered.contains(rack)) return rack;
+    return '${rackTitle(rack)}-$level';
+  }
+
   static final _columnCode = RegExp(
     r'^([CO]-[0-9]+)-([1-9][0-9]*)$',
     caseSensitive: false,
@@ -68,6 +123,17 @@ class WarehousePlan {
       }
       view._columnsByRack[first] = group;
     }
+    for (final levels in _levelGroups(codes).values) {
+      final first = levels[levels.keys.reduce(math.min)]!;
+      if (!positions.containsKey(first)) continue;
+      for (final code in levels.values) {
+        if (first == code) continue;
+        view.positions.remove(code);
+        view.numbered.remove(code);
+      }
+      view._verticalByRack[first] = levels;
+      view.levels[first] = levels.keys.reduce(math.max);
+    }
     return view;
   }
 
@@ -76,17 +142,18 @@ class WarehousePlan {
   // A numbered rack takes one floor cell, keyed by its first level.
   final numbered = <String>{};
 
-  String rackTitle(String rack) => hasColumns(rack)
+  String rackTitle(String rack) =>
+      hasColumns(rack) || _verticalByRack.containsKey(rack)
       ? rack.substring(0, rack.lastIndexOf('-'))
       : numbered.contains(rack)
       ? rack.substring(0, rack.length - 2)
       : rack;
 
-  List<String> levelCodes(String rack) =>
-      _columnsByRack[rack] ??
-      (numbered.contains(rack)
-          ? [for (var n = 1; n <= tiers(rack); n++) '${rackTitle(rack)}-$n']
-          : [rack]);
+  List<String> levelCodes(String rack) {
+    if (hasColumns(rack)) return _columnsByRack[rack]!;
+    if (!hasVerticalLevels(rack)) return [rack];
+    return [for (var n = 1; n <= tiers(rack); n++) ?addressAt(rack, n)];
+  }
 
   Iterable<String> get codes => positions.keys.expand(levelCodes);
 
@@ -96,7 +163,7 @@ class WarehousePlan {
     final key = code.trim().toUpperCase();
     for (final rack in positions.keys) {
       if (rack.toUpperCase() == key ||
-          (hasColumns(rack) || numbered.contains(rack)) &&
+          (hasColumns(rack) || hasVerticalLevels(rack)) &&
               levelCodes(rack).any((v) => v.toUpperCase() == key)) {
         return rack;
       }
@@ -112,7 +179,7 @@ class WarehousePlan {
       numbered.add(first);
       levels[first] = numberedLevels;
     }
-    sync([...positions.keys, first]);
+    sync([...codes, ...levelCodes(first)]);
   }
 
   /// A whole numbered shelf occupies a single bay, even when selected by level.
@@ -126,9 +193,25 @@ class WarehousePlan {
   }
 
   factory WarehousePlan.arranged(List<String> names) {
-    final n = names.length;
+    // With no saved drawing, place each complete physical shelf in one bay.
+    // Never synthesize absent levels or rewrite imported addresses.
+    final numbered = <String, int>{};
+    var n = names.length;
+    for (final levels in _levelGroups(names).values) {
+      final first = levels[1];
+      if (first == null) continue;
+      final base = first.substring(0, first.length - 1);
+      if (levels.entries.any((e) => e.value != '$base${e.key}') ||
+          levels.keys.reduce(math.max) != levels.length) {
+        continue;
+      }
+      numbered[first] = levels.length;
+      n -= levels.length - 1;
+    }
     final across = n == 0 ? 5 : math.min(n, math.max(2, math.sqrt(n).ceil()));
-    final layout = WarehousePlan._(across, n == 0 ? 4 : (n / across).ceil());
+    final layout = WarehousePlan._(across, n == 0 ? 4 : (n / across).ceil())
+      ..numbered.addAll(numbered.keys)
+      ..levels.addAll(numbered);
     layout.sync(names);
     return layout;
   }
@@ -156,6 +239,13 @@ class WarehousePlan {
   void sync(List<String> names) {
     final keys = names.toSet();
     numbered.retainAll(keys);
+    // A partial directory refresh must never create a missing location.
+    // Remaining addresses can still be grouped in the read-only scene.
+    numbered.removeWhere(
+      (rack) =>
+          ShelfAddress.parse(rack) != null &&
+          !keys.containsAll(levelCodes(rack)),
+    );
     for (final rack in numbered) {
       keys.removeAll(levelCodes(rack).skip(1));
     }

@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart' show sha1;
+
 import 'package:flutter/foundation.dart' show kIsWeb;
 
 import 'package:http/http.dart' as http;
@@ -7,17 +9,21 @@ import 'package:http/http.dart' as http;
 import 'stock.dart';
 import 'money.dart';
 import 'receipt_links.dart';
-import 'warehouse_api.dart' show WarehouseApi, WarehouseListPage;
+import 'transfer_lot.dart';
+import 'warehouse_api.dart'
+    show WarehouseApi, WarehouseApiException, WarehouseListPage;
 import 'warehouse_api_branches.dart';
 
 part 'invoice_api.dart';
+part 'transfer_tracking.dart';
+part 'transfer_dispatch.dart';
 
 typedef _Row = Map<String, dynamic>;
 
 String _branchName(Branch branch) =>
     branch == Branch.oyudent ? 'Oyudent' : 'Centech';
-String _key(String text) =>
-    text.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+final _spaces = RegExp(r'\s+');
+String _key(String text) => text.trim().toLowerCase().replaceAll(_spaces, ' ');
 
 /// An invoice is a historical snapshot. Later catalog edits do not alter it.
 class InvoiceLine {
@@ -36,6 +42,12 @@ class InvoiceLine {
   final bool partial;
   final bool priceUnavailable;
   int get total => _total ?? quantity * price;
+
+  // A shared charge can leave a fraction of a tögrög per unit. Use the
+  // allocated line total for the API and keep stock's integer price separate.
+  num get receiptUnitCost =>
+      unitCost ??
+      (quantity > 0 && total != quantity * price ? total / quantity : price);
 
   const InvoiceLine({
     required this.itemId,
@@ -70,6 +82,8 @@ class InvoiceLine {
     StockBook stock,
     Movement movement, {
     int? unitPrice,
+    ({int net, int gross})? sale,
+    int? lineTotal,
     String sourceShelf = '',
   }) {
     final item = stock.item(movement.itemId);
@@ -87,6 +101,9 @@ class InvoiceLine {
       expiry: item.expiry,
       quantity: movement.delta.abs(),
       price: unitPrice ?? item.price,
+      netUnitPrice: sale?.net,
+      grossUnitPrice: sale?.gross,
+      total: lineTotal,
     );
   }
 
@@ -116,6 +133,9 @@ class InvoiceLine {
     'expiry': expiry?.toIso8601String(),
     'quantity': quantity,
     'price': price,
+    if (netUnitPrice != null) 'netUnitPrice': netUnitPrice,
+    if (grossUnitPrice != null) 'grossUnitPrice': grossUnitPrice,
+    if (_total != null) 'lineTotal': _total,
   };
 
   InvoiceLine._load(_Row data)
@@ -133,12 +153,16 @@ class InvoiceLine {
         expiry: DateTime.tryParse(data['expiry'] ?? ''),
         quantity: data['quantity'],
         price: data['price'],
+        netUnitPrice: data['netUnitPrice'],
+        grossUnitPrice: data['grossUnitPrice'],
+        total: data['lineTotal'],
       );
 }
 
 class WarehouseInvoice {
   final String id, number, supplier, status, note;
   final String remoteId, branchId;
+  final int? _minimumLines;
   final bool detailsLoaded, _mnt, _sourceLinked, _inferredDate;
   final DateTime time;
   final Branch? from;
@@ -202,7 +226,7 @@ class WarehouseInvoice {
       from,
       true,
       branchId: branchId,
-      catalog: catalog,
+      catalog: _InvoiceCatalog(catalog),
     );
     if (result.partial ||
         result._inferredDate ||
@@ -214,16 +238,73 @@ class WarehouseInvoice {
     return result;
   }
 
-  bool get canEditReceipt =>
+  bool get hasInvoiceDate => !missingDate && !_inferredDate;
+  bool get linkedToOrder => _sourceLinked;
+  final bool generatedTransferReceipt;
+  final bool selectedTransferLots, transferLotsSupported;
+
+  // The POS creates a single empty opening row when it first sells an
+  // unreceived variant. This never makes it an editable supplier receipt.
+  static final _posNumber = RegExp(
+    r'^NEG-STOCK-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$',
+    caseSensitive: false,
+  );
+  bool get canCorrectCountOpening {
+    final line = lines.singleOrNull;
+    return remote &&
+        detailsLoaded &&
+        isNegativeStock &&
+        _posNumber.hasMatch(number) &&
+        !_sourceLinked &&
+        !partial &&
+        _mnt &&
+        remoteId.isNotEmpty &&
+        branchId.isNotEmpty &&
+        line != null &&
+        line.stockId.isNotEmpty &&
+        line.productId.isNotEmpty &&
+        line.variantId.isNotEmpty &&
+        line.warehouseId.isNotEmpty &&
+        line.originalQuantity == 0 &&
+        line.stockBalance != null &&
+        line.unitCost != null &&
+        line.netUnitPrice != null &&
+        line.grossUnitPrice != null &&
+        line.includeInStockReport != null;
+  }
+
+  bool get canEditReceipt => !partial && _editableStock;
+
+  /// A reference for comparing incoming unit costs. Never substitute a POS
+  /// opening, a transfer or a guessed date for a supplier purchase.
+  bool get isPurchaseReference =>
+      showIncoming &&
+      !transfer &&
+      !isNegativeStock &&
+      !number.trim().toUpperCase().startsWith('TR-') &&
+      !_sourceLinked &&
+      _mnt &&
+      hasInvoiceDate &&
+      !partial;
+
+  // Older imports can have a date and complete stock detail but no printed
+  // invoice number. Keep them read-only in the normal receipt editor.
+  final bool _missingNumberOnly;
+  bool get canCorrectUnnumberedReceipt =>
+      _missingNumberOnly &&
+      number.isEmpty &&
+      _mnt &&
+      _editableStock &&
+      lines.every((l) => l.netUnitPrice != null && l.grossUnitPrice != null);
+
+  bool get _editableStock =>
       remote &&
       !isNegativeStock &&
       detailsLoaded &&
       showIncoming &&
       !_sourceLinked &&
-      !_inferredDate &&
+      hasInvoiceDate &&
       !transfer &&
-      !partial &&
-      !missingDate &&
       remoteId.isNotEmpty &&
       branchId.isNotEmpty &&
       lines.isNotEmpty &&
@@ -254,10 +335,15 @@ class WarehouseInvoice {
     this.status = 'Received',
     this.remote = false,
     this.remoteId = '',
+    this._minimumLines,
     this.branchId = '',
     this.detailsLoaded = false,
+    this.generatedTransferReceipt = false,
+    this.selectedTransferLots = false,
+    this.transferLotsSupported = false,
     this._mnt = true,
     this._sourceLinked = false,
+    this._missingNumberOnly = false,
     this._inferredDate = false,
     this.partial = false,
     this.missingDate = false,
@@ -278,7 +364,9 @@ class WarehouseInvoice {
       for (final line in lines) line.search,
     ].join(' '),
   );
-  bool matches(String query) => _key(query).split(' ').every(_search.contains);
+  bool matches(String query) =>
+      query.isEmpty || _matchesTerms(_key(query).split(' '));
+  bool _matchesTerms(List<String> terms) => terms.every(_search.contains);
 
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -378,11 +466,17 @@ class InvoiceBook {
   List<WarehouseInvoice> _filtered(
     bool Function(WarehouseInvoice) keep,
     String query,
-  ) =>
-      (_online ?? _local)
-          .where((i) => keep(i) && (query.isEmpty || i.matches(query)))
-          .toList()
-        ..sort((a, b) => b.time.compareTo(a.time));
+  ) {
+    final terms = query.isEmpty ? null : _key(query).split(' ');
+    final result = (_online ?? _local)
+        .where((i) => keep(i) && (terms == null || i._matchesTerms(terms)))
+        .toList();
+    if (_online == null) result.sort(_newestFirst);
+    return result;
+  }
+
+  static int _newestFirst(WarehouseInvoice a, WarehouseInvoice b) =>
+      b.time.compareTo(a.time);
 
   List<WarehouseInvoice> incoming(Branch branch, {String query = ''}) =>
       _filtered((i) => i.showIncoming && i.to == branch, query);
@@ -416,6 +510,8 @@ class InvoiceBook {
     required String supplier,
     required Iterable<String> movementIds,
     Map<String, int> unitPrices = const {},
+    Map<String, ({int net, int gross})> salePrices = const {},
+    Map<String, int> lineTotals = const {},
     String note = '',
     DateTime? time,
   }) {
@@ -426,9 +522,21 @@ class InvoiceBook {
       throw ArgumentError(duplicateReceipt);
     }
     final ids = movementIds.toList();
+    final selected = ids.toSet();
+    for (final entry in salePrices.entries) {
+      final sale = entry.value;
+      if (!selected.contains(entry.key) ||
+          sale.net < 0 ||
+          sale.net > StockBook.maxPrice ||
+          sale.gross < 0 ||
+          sale.gross > withVat(StockBook.maxPrice) ||
+          withoutVat(sale.gross) != sale.net) {
+        throw ArgumentError('Invalid receipt sale price or movement ID.');
+      }
+    }
     if (unitPrices.entries.any(
       (entry) =>
-          !ids.contains(entry.key) ||
+          !selected.contains(entry.key) ||
           entry.value < 0 ||
           entry.value > StockBook.maxPrice,
     )) {
@@ -437,7 +545,7 @@ class InvoiceBook {
     final linked = _linked;
     final rows = {for (final m in stock.movements) m.id: m};
     if (ids.isEmpty ||
-        ids.toSet().length != ids.length ||
+        selected.length != ids.length ||
         ids.any((id) {
           final m = rows[id];
           return m == null ||
@@ -450,6 +558,16 @@ class InvoiceBook {
         'Select new receipt movements belonging to this branch.',
       );
     }
+    for (final entry in lineTotals.entries) {
+      final qty = rows[entry.key]?.delta;
+      if (!selected.contains(entry.key) ||
+          qty == null ||
+          entry.value < 0 ||
+          entry.value > StockBook.maxPrice * qty ||
+          (entry.value / qty).round() != unitPrices[entry.key]) {
+        throw ArgumentError('Invalid receipt line total.');
+      }
+    }
     final invoice = WarehouseInvoice(
       id: 'receipt-${ids.first}',
       number: number.trim(),
@@ -459,7 +577,13 @@ class InvoiceBook {
       to: branch,
       lines: [
         for (final id in ids)
-          InvoiceLine._movement(stock, rows[id]!, unitPrice: unitPrices[id]),
+          InvoiceLine._movement(
+            stock,
+            rows[id]!,
+            unitPrice: unitPrices[id],
+            sale: salePrices[id],
+            lineTotal: lineTotals[id],
+          ),
       ],
       movementIds: ids,
     );
@@ -656,6 +780,7 @@ class InvoiceBook {
 
   int _request = 0;
   final _opening = <WarehouseInvoice, Future<WarehouseInvoice>>{};
+  final _openCatalogs = <(int, String, StockBook), _InvoiceCatalog>{};
 
   /// Resolve one verified header using the same branch and receipt query as
   /// Warehouse 1.7.3. Never replace cached lines with a filtered/partial reply.
@@ -672,18 +797,27 @@ class InvoiceBook {
         _online?.contains(invoice) != true) {
       return Future.error(const FormatException('Refresh this receipt.'));
     }
-    return _opening.putIfAbsent(
-      invoice,
-      () => _resolveReceipt(invoice, api, catalog).whenComplete(() {
+    return _opening.putIfAbsent(invoice, () {
+      // Only concurrent reads for this branch and refresh share indexes.
+      // The next independent open always sees a fresh catalog.
+      final lookup = catalog == null
+          ? null
+          : _openCatalogs.putIfAbsent((
+              _request,
+              branchId,
+              catalog,
+            ), () => _InvoiceCatalog(catalog));
+      return _resolveReceipt(invoice, api, lookup).whenComplete(() {
         _opening.remove(invoice);
-      }),
-    );
+        if (_opening.isEmpty) _openCatalogs.clear();
+      });
+    });
   }
 
   Future<WarehouseInvoice> _resolveReceipt(
     WarehouseInvoice invoice,
     WarehouseApi api,
-    StockBook? catalog,
+    _InvoiceCatalog? catalog,
   ) async {
     final request = _request;
     final rows = await api.stockDetails(
@@ -715,6 +849,7 @@ class InvoiceBook {
     }
     // A failed or capped detail download cannot shrink a known receipt.
     if (resolved.lines.isEmpty ||
+        resolved.lines.length < (invoice._minimumLines ?? 0) ||
         resolved.lines.length < invoice.lines.length ||
         invoice.lines.any(
           (l) => l.stockId.isNotEmpty && !stockIds.contains(l.stockId),
@@ -722,6 +857,7 @@ class InvoiceBook {
       throw const FormatException('Incomplete receipt details.');
     }
     _online![index] = resolved;
+    if (resolved.time != invoice.time) _online!.sort(_newestFirst);
     partial = _listPartial || _online!.any((doc) => doc.partial);
     return resolved;
   }
@@ -749,6 +885,9 @@ class InvoiceBook {
     required String baseUrl,
     required String token,
     Map<Branch, String>? branchIds,
+    List<ConnectedBranch>? verifiedDirectory,
+    bool receiptsOnly = false,
+    Set<String>? receiptIds,
     Map<Branch, StockBook> catalogs = const {},
     List<WarehouseInvoice> previousReceipts = const [],
     http.Client? client,
@@ -759,6 +898,9 @@ class InvoiceBook {
       final source = _InvoiceApi(baseUrl, token, transport);
       final result = await source.load(
         branchIds: branchIds,
+        verifiedDirectory: verifiedDirectory,
+        receiptsOnly: receiptsOnly || receiptIds != null,
+        receiptIds: receiptIds == null ? null : Set.unmodifiable(receiptIds),
         catalogs: catalogs,
       );
       if (request != _request) return 0;
@@ -767,7 +909,9 @@ class InvoiceBook {
       // Only the signed-in workspace supplies previous rows, after clearing
       // them on site or session changes. Never revive a cancelled receipt or
       // carry old results across a denied request or a successful empty list.
-      if (_incompleteReceipts.isNotEmpty && previousReceipts.isNotEmpty) {
+      if (receiptIds == null &&
+          _incompleteReceipts.isNotEmpty &&
+          previousReceipts.isNotEmpty) {
         final present = {for (final doc in result) doc.id};
         for (final doc in previousReceipts) {
           final site = doc.branchId;
@@ -782,7 +926,9 @@ class InvoiceBook {
           }
         }
       }
-      _online = result;
+      // The online snapshot is immutable until a detail open changes a date.
+      // Avoid sorting the entire history on every view rebuild and keystroke.
+      _online = result..sort(_newestFirst);
       _listPartial = source.partial;
       partial = _listPartial || result.any((doc) => doc.partial);
       return result.length;

@@ -77,8 +77,9 @@ extension _ServerActivity on _HomeState {
     final fields = {
       t('Product', 'Бараа'): m.product,
       'REF': m.ref,
-      t('Barcode', 'Баркод'): m.barcode,
-      'LOT': m.lot,
+      w.barcodeLotLabel: m.lot.isEmpty ? m.barcode : m.lot,
+      if (m.lot.isNotEmpty && m.barcode.isNotEmpty && m.barcode != m.lot)
+        t('Variant code', 'Хувилбарын код'): m.barcode,
       t('Date and time', 'Огноо, цаг'): _shelfTime(m),
       t('Warehouse', 'Агуулах'): m.warehouse,
       if (m.source.isNotEmpty || m.kind == 'move')
@@ -202,7 +203,7 @@ extension _ServerActivity on _HomeState {
                 ],
               ),
             ),
-            const Icon(Icons.chevron_right_rounded, color: muted, size: 18),
+            Icon(Icons.chevron_right_rounded, color: muted, size: 18),
           ],
         ),
       ),
@@ -456,7 +457,7 @@ extension _ServerActivity on _HomeState {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     for (final row in page) ...[
-                      const Divider(height: 1, color: line),
+                      Divider(height: 1, color: line),
                       KeyedSubtree(
                         key: ObjectKey(row.movement ?? row.invoice!),
                         child: _activityTile(row),

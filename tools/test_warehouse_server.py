@@ -6,9 +6,11 @@ import json
 import os
 import socket
 import ssl
+import tempfile
 import unittest
 import urllib.error
 import urllib.request
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -27,10 +29,16 @@ class RelayTest(unittest.TestCase):
         # the network opener. No tests touch production storage or credentials.
         self.open = Mock(side_effect=AssertionError("Unexpected upstream request"))
         self.build = Mock(return_value=SimpleNamespace(open=self.open))
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
         for mock in (
             patch.object(urllib.request, "build_opener", self.build),
             patch.object(socket, "create_connection", side_effect=AssertionError("Offline only")),
-            patch.dict(os.environ, {"WAREHOUSE_ORIGIN": ""}),
+            patch.dict(os.environ, {"WAREHOUSE_ORIGIN": "", "WAREHOUSE_ADMIN_IDS": "reviewer",
+                                    "MOONSHOT_API_KEY": ""}),
+            patch.object(server, "DB", Path(temp.name) / "counts.sqlite3"),
+            patch.object(server.box_inbox, "KEY", ""),
+            patch.object(server.box_inbox, "WAKE", Mock()),
         ):
             mock.start()
             self.addCleanup(mock.stop)
@@ -126,6 +134,17 @@ class RelayTest(unittest.TestCase):
         request = self.request("POST", "https://admin.oyudent.com/api/company/check-info")
         self.assertEqual(json.loads(request.data), {"regNo": "1234567"})
 
+    def test_dispatch_uses_the_existing_order_once(self):
+        order = "583902b9-08e3-47c1-80ae-d8e549506534"
+        route = f"order/{order}/ship"
+        self.open.side_effect = [self.reply(order)]
+        status, _, body = self.call(route, "POST", {}, AUTH)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["data"], order)
+        request = self.request("POST", ADMIN + "/" + route, AUTH)
+        self.assertEqual(json.loads(request.data), {})
+        self.assertEqual(self.open.call_count, 1)
+
     def test_upload_preserves_multipart_header_boundary_and_binary_contents(self):
         payload = (b'--boundary\r\nContent-Disposition: form-data; name="file"; '
                    b'filename="test.xlsx"\r\n\r\n\x00\xff\x80\r\n--boundary--\r\n')
@@ -163,6 +182,59 @@ class RelayTest(unittest.TestCase):
         self.assertEqual([r.full_url for r in requests],
                          [ADMIN + "/admin-user/info", ADMIN + "/branch/ref"])
         self.assertEqual([r.get_header("Authorization") for r in requests], [AUTH, AUTH])
+
+    def local(self, route, payload=None, *, uid="worker", expected=200):
+        # Only profile and branch verification may leave the SQLite service.
+        self.open.reset_mock()
+        self.open.side_effect = [self.reply({"id": uid}), self.reply([{"id": 10}, {"id": 22}])]
+        status, _, body = self.call(route, "GET" if payload is None else "POST", payload, AUTH)
+        self.assertEqual(status, expected)
+        requests = [call.args[0] for call in self.open.call_args_list]
+        self.assertEqual([r.full_url for r in requests],
+                         [ADMIN + "/admin-user/info", ADMIN + "/branch/ref"])
+        self.assertTrue(all(r.method == "GET" and r.data is None for r in requests))
+        if expected == 200:
+            reply = json.loads(body)
+            self.assertEqual(reply["status"], "success")
+            return reply["data"]
+
+    def test_archive_count_retries_are_idempotent_and_scoped_by_user_and_branch(self):
+        route = "counts?branch_id=10"
+        rows = [{"product": "Шүдний материал", "detail": "LOT-1", "expected": 3.5,
+                 "counted": 0, "at": "2026-12-29T01:02:03Z", "key": "stock-1"}]
+        saved = self.local(route, rows)
+        self.assertEqual(self.local(route, rows), saved)
+        headers = self.local(route)
+        self.assertEqual([(row["id"], row["n"]) for row in headers], [(saved["id"], 1)])
+        detail = route + "&id=" + str(saved["id"])
+        self.assertEqual(self.local(detail), rows)
+        self.assertEqual(self.local("counts?branch_id=22"), [])
+        self.assertEqual(self.local(route, uid="reviewer"), [])
+        self.local(detail, uid="reviewer", expected=403)
+
+    def test_box_request_photo_can_be_claimed_and_completed_in_the_selected_branch(self):
+        route = "box-requests?branch_id=10"
+        photo = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
+                 "+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        request = {"action": "submit", "branch": "10", "nonce": "a" * 32,
+                   "photos": [photo], "fields": {"name": "Материал", "lot": "LOT-1"}}
+        saved = self.local(route, request)
+        self.assertEqual(saved["state"], "manual")
+        self.assertEqual(self.local(route, request), saved)
+        self.assertFalse(self.local(route)["admin"])
+        self.assertEqual(self.local("box-requests?branch_id=22", uid="reviewer")["requests"], [])
+        inbox = self.local(route, uid="reviewer")
+        self.assertEqual([row["id"] for row in inbox["requests"]], [saved["id"]])
+        self.assertNotIn("photos", inbox["requests"][0])
+        detail = route + "&id=" + str(saved["id"])
+        self.local(detail, expected=403)
+        item = self.local(detail, uid="reviewer")
+        self.assertEqual(item["photos"], [photo])
+        self.assertEqual(item["fields"], request["fields"])
+        self.local(detail, {"action": "claim"}, uid="reviewer")
+        self.assertEqual(self.local(detail, uid="reviewer")["state"], "registering")
+        self.local(detail, {"action": "complete"}, uid="reviewer")
+        self.assertEqual(self.local(route, uid="reviewer")["requests"], [])
 
     def test_login_redirects_are_rejected_without_retry(self):
         self.open.side_effect = urllib.error.HTTPError(

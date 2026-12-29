@@ -1,7 +1,9 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:oyudent_warehouse/brand_reader.dart';
 import 'package:oyudent_warehouse/invoice_reader.dart';
+import 'package:oyudent_warehouse/local_ai_setup.dart';
 
 // Minimal two-page vector document; each test creates its own fixture.
 String _invoicePdf() {
@@ -42,6 +44,58 @@ String _invoicePdf() {
 }
 
 void main() {
+  // Explicitly opt in on a PC with an installed model. No downloads,
+  // actual invoices, catalog writes or external services are involved.
+  if (Platform.isWindows &&
+      Platform.environment['OYUDENT_LOCAL_INTEGRATION'] == '1') {
+    test(
+      'Real local model reads a two-page PDF and translates a product',
+      () async {
+        final setup = LocalAiSetup();
+        final device = await setup.probe();
+        expect(
+          device.ready,
+          isTrue,
+          reason: 'Free GPU memory or install local AI first.',
+        );
+        expect((await setup.start()).started, isTrue);
+        final temp = await Directory.systemTemp.createTemp(
+          'warehouse-local-ai',
+        );
+        final file = File('${temp.path}/Sample invoice.pdf');
+        addTearDown(() async {
+          if (await file.exists()) await file.delete();
+          await temp.delete();
+        });
+        await file.writeAsString(_invoicePdf());
+        final read = (await readInvoiceResult(
+          filePath: file.path,
+          model: device.modelId,
+        ))!;
+        // Only synthetic results are printed for manual verification.
+        stdout.writeln('${read.source}\n${read.text}');
+        final translation = await translateBrandProduct(
+          const BrandProduct(
+            title: 'Glass tray',
+            brand: 'Example',
+            source: 'A 50 mm glass tray for mixing dental porcelain.',
+          ),
+          model: device.modelId,
+        );
+        stdout.writeln(
+          '${translation.source}\n${translation.en}\n${translation.mn}',
+        );
+        expect(read.source, contains('CUDA'));
+        expect(read.text, contains('ASA-0601'));
+        expect(read.text, contains('VM9-A2-12'));
+        expect(translation.en, contains('50'));
+        expect(translation.mn, contains('50'));
+        expect(translation.mn, matches('[А-Яа-яӨөҮү]'));
+      },
+      timeout: const Timeout(Duration(minutes: 9)),
+    );
+  }
+
   test('unsupported input returns a readable error', () async {
     await expectLater(
       readInvoiceResult(filePath: 'C:\\no-file.csv', ocrOnly: true),

@@ -1,7 +1,13 @@
 part of 'main.dart';
 
 class _Sheet extends StatelessWidget {
-  const _Sheet({required this.title, required this.child, this.footer});
+  const _Sheet({
+    required this.title,
+    required this.child,
+    this.footer,
+    this.maxWidth = 520,
+  });
+  final double maxWidth;
   final Widget? footer;
   final String title;
   final Widget child;
@@ -13,7 +19,7 @@ class _Sheet extends StatelessWidget {
       insetPadding: EdgeInsets.all(small ? 10 : 30),
       clipBehavior: Clip.antiAlias,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 520),
+        constraints: BoxConstraints(maxWidth: maxWidth),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -34,7 +40,7 @@ class _Sheet extends StatelessWidget {
                     tooltip: MaterialLocalizations.of(context)
                         .closeButtonTooltip,
                     onPressed: () => Navigator.pop(context),
-                    icon: const Icon(
+                    icon: Icon(
                       Icons.close_rounded,
                       color: muted,
                       size: 22,
@@ -43,7 +49,7 @@ class _Sheet extends StatelessWidget {
                 ],
               ),
             ),
-            const Divider(height: 1, color: line),
+            Divider(height: 1, color: line),
             Flexible(
               child: SingleChildScrollView(
                 padding: EdgeInsets.all(pad),
@@ -51,7 +57,7 @@ class _Sheet extends StatelessWidget {
               ),
             ),
             if (footer != null) ...[
-              const Divider(height: 1, color: line),
+              Divider(height: 1, color: line),
               Padding(
                 padding: EdgeInsets.symmetric(horizontal: pad, vertical: 10),
                 child: footer,
@@ -174,7 +180,7 @@ extension _Operations on _HomeState {
                 ),
                 gap(15),
               ],
-              const Divider(height: 1, color: line),
+              Divider(height: 1, color: line),
               gap(15),
               Row(
                 children: [
@@ -189,14 +195,6 @@ extension _Operations on _HomeState {
                 ],
               ),
               gap(18),
-              duo(
-                pair(t('Cost excl. VAT', 'Өртөг НӨАТ-гүй'), cash(i.price)),
-                pair(
-                  t('Cost incl. VAT', 'Өртөг НӨАТ-тай'),
-                  cash(withVat(i.price)),
-                ),
-              ),
-              gap(16),
               duo(
                 pair(
                   t('Warehouse', 'Агуулах'),
@@ -214,7 +212,12 @@ extension _Operations on _HomeState {
               ),
               gap(16),
               duo(
-                pair(t('Lot', 'Цуврал'), i.lot.isEmpty ? '—' : i.lot),
+                pair(
+                  w.barcodeLotLabel,
+                  i.lot.isEmpty
+                      ? (i.spec.barcode.isEmpty ? '—' : i.spec.barcode)
+                      : i.lot,
+                ),
                 pair(t('Expiry date', 'Дуусах хугацаа'), date(i.expiry)),
               ),
               gap(22),
@@ -235,7 +238,7 @@ extension _Operations on _HomeState {
                     key: const ValueKey('print-lot-label'),
                     onPressed: () => showBarcodeLabel(c, w, i.spec, item: i),
                     icon: const Icon(Icons.print_outlined, size: 17),
-                    label: Text(t('Barcode / QR label', 'Баркод / QR хэвлэх')),
+                    label: Text(t('Lot number / QR label', 'Цувралын дугаар / QR хэвлэх')),
                   ),
                 ],
               ),
@@ -250,9 +253,9 @@ extension _Operations on _HomeState {
                 i.spec.color,
                 i.spec.weight,
                 i.spec.unit,
-                i.spec.barcode,
+                if (i.lot.isNotEmpty && i.spec.barcode != i.lot) i.spec.barcode,
               ].any((s) => s.isNotEmpty)) ...[
-                const Divider(height: 1, color: line),
+                Divider(height: 1, color: line),
                 ExpansionTile(
                   title: label(
                     t('Specifications', 'Дэлгэрэнгүй'),
@@ -271,7 +274,8 @@ extension _Operations on _HomeState {
                       ),
                       t('Mongolian name', 'Монгол нэр'):
                           i.product.mongolianName,
-                      t('Barcode', 'Баркод'): i.spec.barcode,
+                      if (i.lot.isNotEmpty && i.spec.barcode != i.lot)
+                        t('Variant code', 'Хувилбарын код'): i.spec.barcode,
                       t('Size', 'Хэмжээ'): catalogTitle(
                         'size',
                         i.spec.size,
@@ -404,7 +408,7 @@ extension _Operations on _HomeState {
                           onTap: () => Navigator.pop(c, i),
                           child: Container(
                             padding: const EdgeInsets.symmetric(vertical: 13),
-                            decoration: const BoxDecoration(
+                            decoration: BoxDecoration(
                               border: Border(bottom: BorderSide(color: line)),
                             ),
                             child: Row(
@@ -449,7 +453,7 @@ extension _Operations on _HomeState {
                                   color: i.low ? amber : ink,
                                 ),
                                 gap(5),
-                                const Icon(
+                                Icon(
                                   Icons.chevron_right_rounded,
                                   color: muted,
                                   size: 18,

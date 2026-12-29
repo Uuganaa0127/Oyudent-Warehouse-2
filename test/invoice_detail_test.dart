@@ -90,6 +90,23 @@ void main() {
         catalog: catalog,
       );
 
+  test(
+    'A receipt detail cannot contain fewer lots than the Go header count',
+    () async {
+      headers = [
+        {...header, 'product_line_count': 2},
+      ];
+      final doc = await summary();
+      await expectLater(open(doc), throwsFormatException);
+      expect(book.incoming(Branch.oyudent).single, same(doc));
+      detail = (_) => ok([
+        row,
+        {...row, 'stock_id': 'S2'},
+        {...row, 'stock_id': 'S3'},
+      ]);
+      expect((await open(doc)).lines, hasLength(3));
+    },
+  );
   test('Opening a receipt expands grouped stock with exact received amounts and updates search', () async {
     detail = (_) => ok({
       'items': [

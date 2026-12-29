@@ -42,11 +42,13 @@ class _VariantDraft extends _Fields {
   }
   final photos = <String>[];
   bool includeHealth = false;
+  bool generatedLot = false;
   int retainedPrice = 0;
 
   _VariantDraft.fromDraft(Map data) {
     restore(data['fields']);
     includeHealth = data['health'] == true;
+    generatedLot = data['generatedLot'] == true;
     if (data['photos'] is List) {
       photos.addAll((data['photos'] as List).whereType<String>());
     }
@@ -55,6 +57,7 @@ class _VariantDraft extends _Fields {
   Map<String, dynamic> snapshot() => {
     'fields': values,
     'health': includeHealth,
+    if (generatedLot) 'generatedLot': true,
     'photos': photos.toList(),
   };
 
@@ -332,30 +335,41 @@ class _CatalogDialogState extends State<_CatalogDialog> {
         if (brand.isEmpty || group.isEmpty) {
           setState(
             () => error = t(
-              'Select a brand and category to generate a barcode.',
-              'Баркод үүсгэхийн тулд брэнд, ангиллаа сонгоно уу.',
+              'Select a brand and category to generate a lot number.',
+              'Цувралын дугаар үүсгэхийн тулд брэнд, ангиллаа сонгоно уу.',
             ),
           );
           return;
         }
         setState(() => busy = true);
-        code = await _savingOnline(context, w, (stock) {
-          final actions = ConnectedActions(stock);
-          return actions._generateBarcode(
-            actions._code('manufacturer', brand),
-            actions._code('category', group),
-            {
-              ...reserved,
-              for (final variant in stock.book.variants) ...[
-                variant.ref.toLowerCase(),
-                variant.barcode.toLowerCase(),
-              ],
-            },
-          );
-        }, progressMessage: t('Generating barcode…', 'Баркод үүсгэж байна…'));
+        code = await _savingOnline(
+          context,
+          w,
+          (stock) {
+            final actions = ConnectedActions(stock);
+            return actions._generateBarcode(
+              actions._code('manufacturer', brand),
+              actions._code('category', group),
+              {
+                ...reserved,
+                for (final item in stock.book.items)
+                  item.lot.trim().toLowerCase(),
+                for (final variant in stock.book.variants) ...[
+                  variant.ref.toLowerCase(),
+                  variant.barcode.toLowerCase(),
+                ],
+              },
+            );
+          },
+          progressMessage: t(
+            'Checking lot number…',
+            'Цувралын дугаарыг шалгаж байна…',
+          ),
+        );
         if (!mounted || w.remote != source) return;
       }
       _change(() {
+        if (field == 'barcode') draft.generatedLot = true;
         draft.field(field).value = TextEditingValue(
           text: code,
           selection: TextSelection.collapsed(offset: code.length),
@@ -466,12 +480,12 @@ class _CatalogDialogState extends State<_CatalogDialog> {
             '${inputs[active].ref} REF бүртгэлтэй. Өөр REF оруулах эсвэл Авто сонгоно уу.',
           ),
           StockBook.duplicateBarcode => t(
-            'Barcode ${inputs[active].barcode} is already used. Enter another or select Auto.',
-            '${inputs[active].barcode} баркод бүртгэлтэй. Өөр баркод оруулах эсвэл Авто сонгоно уу.',
+            'Lot number ${inputs[active].barcode} is already used. Enter another or select Auto.',
+            'Цувралын ${inputs[active].barcode} дугаар бүртгэлтэй. Өөр дугаар оруулах эсвэл Авто сонгоно уу.',
           ),
           StockBook.invalidBarcode => t(
-            'Use only Latin letters, numbers, spaces and standard keyboard symbols for a barcode.',
-            'Баркодод латин үсэг, тоо, зай болон стандарт тэмдэгт ашиглана уу.',
+            'Use only Latin letters, numbers, spaces and standard keyboard symbols for a lot number.',
+            'Цувралын дугаарт латин үсэг, тоо, зай болон стандарт тэмдэгт ашиглана уу.',
           ),
           _ => t(
             'Check the variant details.',
@@ -490,6 +504,10 @@ class _CatalogDialogState extends State<_CatalogDialog> {
             automaticBarcodes: {
               for (final (i, d) in drafts.indexed)
                 if (d.get('barcode').isEmpty) i,
+            },
+            generatedBarcodes: {
+              for (final (i, d) in drafts.indexed)
+                if (d.generatedLot && d.get('barcode').isNotEmpty) i,
             },
             existing: existing,
             editing: editing,
@@ -539,6 +557,7 @@ class _CatalogDialogState extends State<_CatalogDialog> {
           );
           Navigator.pop(context);
         } else {
+          _warehouseSuccess(context, t('Product saved.', 'Барааг хадгаллаа.'));
           Navigator.pop(context, saved);
         }
       } on InvoiceSignInExpired {
@@ -721,7 +740,7 @@ class _CatalogDialogState extends State<_CatalogDialog> {
           key: const ValueKey('add-manufacturer'),
           decoration: InputDecoration(
             labelText: t('Brand', 'Брэнд'),
-            suffixIcon: const Icon(
+            suffixIcon: Icon(
               Icons.lock_outline_rounded,
               size: 17,
               color: muted,
@@ -937,11 +956,12 @@ class _CatalogDialogState extends State<_CatalogDialog> {
               field(
                 d,
                 'barcode',
-                t('Barcode', 'Баркод'),
+                w.barcodeLotLabel,
                 hint: w.connected
                     ? t('Generate on save', 'Хадгалахад үүснэ')
                     : preview.barcode,
                 watch: true,
+                onChanged: (_) => d.generatedLot = false,
                 trailing: Padding(
                   padding: const EdgeInsets.only(right: 6),
                   child: TextButton.icon(
@@ -954,13 +974,21 @@ class _CatalogDialogState extends State<_CatalogDialog> {
                   ),
                 ),
               ),
+              gap(6),
+              Text(
+                t(
+                  'Leave blank to generate a unique lot number. The QR label uses the same number.',
+                  'Хоосон үлдээвэл давхцахгүй цувралын дугаар үүснэ. QR шошгонд энэ дугаарыг ашиглана.',
+                ),
+                style: txt(12, FontWeight.w400, muted),
+              ),
               if (widget.editing != null &&
                   preview.barcode != widget.editing!.barcode) ...[
                 gap(6),
                 Text(
                   t(
-                    'Print new barcode labels after saving this change.',
-                    'Хадгалсны дараа шинэ баркод хэвлэнэ үү.',
+                    'Print new lot labels after saving this change.',
+                    'Хадгалсны дараа цувралын шинэ шошго хэвлэнэ үү.',
                   ),
                   style: txt(12, FontWeight.w500, amber),
                 ),
@@ -994,7 +1022,7 @@ class _CatalogDialogState extends State<_CatalogDialog> {
                   alignment: Alignment.centerLeft,
                   child: TextButton.icon(
                     onPressed: busy ? null : remove,
-                    icon: const Icon(
+                    icon: Icon(
                       Icons.delete_outline_rounded,
                       size: 17,
                       color: red,
@@ -1070,7 +1098,7 @@ class _CatalogDialogState extends State<_CatalogDialog> {
         children: [
           productForm(),
           gap(16),
-          const Divider(height: 1, color: line),
+          Divider(height: 1, color: line),
           gap(12),
           variantFields(),
         ],
@@ -1085,7 +1113,7 @@ class _CatalogDialogState extends State<_CatalogDialog> {
           flex: 57,
           child: Container(
             padding: const EdgeInsets.only(left: 24),
-            decoration: const BoxDecoration(
+            decoration: BoxDecoration(
               border: Border(left: BorderSide(color: line)),
             ),
             child: variantFields(),
@@ -1147,12 +1175,12 @@ class _CatalogDialogState extends State<_CatalogDialog> {
                       onPressed: () => Navigator.pop(context),
                       tooltip: MaterialLocalizations.of(context)
                           .closeButtonTooltip,
-                      icon: const Icon(Icons.close_rounded, color: muted),
+                      icon: Icon(Icons.close_rounded, color: muted),
                     ),
                   ],
                 ),
               ),
-              const Divider(height: 1, color: line),
+              Divider(height: 1, color: line),
               Flexible(
                 child: SingleChildScrollView(
                   controller: area,
@@ -1169,7 +1197,7 @@ class _CatalogDialogState extends State<_CatalogDialog> {
                           padding: const EdgeInsets.only(left: 11, right: 4),
                           child: Row(
                             children: [
-                              const Icon(
+                              Icon(
                                 Icons.restore_rounded,
                                 size: 18,
                                 color: indigo,
@@ -1200,7 +1228,7 @@ class _CatalogDialogState extends State<_CatalogDialog> {
                   ),
                 ),
               ),
-              const Divider(height: 1, color: line),
+              Divider(height: 1, color: line),
               if (error != null)
                 Padding(
                   padding: EdgeInsets.fromLTRB(padding, 10, padding, 0),
@@ -1255,6 +1283,46 @@ extension _CatalogActions on _HomeState {
   Future<void> addProduct({ProductRequest? request}) =>
       _showEditor(request: request);
   Future<void> addVariant(Product p) => _showEditor(product: p);
+
+  Future<void> editProduct(Product product) async {
+    final session = w.session;
+    final branch = w.branch;
+    final saved = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _ProductEditor(w, product),
+    );
+    if (saved != true ||
+        !mounted ||
+        w.session != session ||
+        w.branch != branch) {
+      return;
+    }
+    final updated = w.book.products
+        .where((p) => p.id == product.id)
+        .singleOrNull;
+    if (updated == null || w.onlineError.isNotEmpty) {
+      tell(
+        t(
+          'Product saved. Refresh the catalog to see the changes.',
+          'Барааг хадгаллаа. Жагсаалтыг шинэчилж өөрчлөлтийг харна уу.',
+        ),
+      );
+      return;
+    }
+    update(() {
+      if (catalogBrand.isNotEmpty &&
+          !sameBrand(catalogBrand, updated.manufacturer)) {
+        catalogBrand = '';
+      }
+      if (query.isNotEmpty) {
+        query = updated.name;
+        search.text = query;
+      }
+      openProduct = updated.id;
+    });
+    _warehouseSuccess(context, t('Product updated.', 'Барааг шинэчиллээ.'));
+  }
 
   Future<void> editVariant(Variant spec) async {
     final beforeRef = spec.ref;

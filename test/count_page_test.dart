@@ -87,6 +87,121 @@ void main() {
     );
   }
 
+  for (final width in [320.0, 1280.0]) {
+    testWidgets(
+      'One invoice per session includes filtered products at $width',
+      (t) async {
+        final w = Workspace(StockBook.demo())..mn = width < 700;
+        final a = w.items.firstWhere((i) => i.ref == 'YZ-ST-A2-18');
+        final b = w.items.firstWhere((i) => i.ref == 'MED-4904');
+        final first = a.qty, second = b.qty;
+        await start(t, w, width);
+        Future<void> stage(Item item, int qty) async {
+          await tap(t, key('count-item-${item.id}'));
+          await enter(t, 'amount', '$qty');
+          await tap(t, key('confirm-operation'));
+        }
+
+        await stage(a, first - 1);
+        await stage(b, second + 1);
+        await stage(b, second + 2);
+        await enter(t, 'count-search', a.ref);
+        expect(key('count-item-${b.id}'), findsNothing);
+        expect(w.counts.draft(w.branch), hasLength(2));
+        await tap(t, key('finish-count'));
+        final preview = key('count-invoice-preview');
+        for (final item in [a, b]) {
+          expect(
+            find.descendant(
+              of: preview,
+              matching: find.textContaining(item.ref),
+            ),
+            findsOneWidget,
+          );
+        }
+        await tap(t, key('continue-count'));
+        expect(w.counts.pending(w.branch), isNull);
+        await tap(t, key('finish-count'));
+        await tap(t, key('submit-count'));
+        final invoice = w.counts.pending(w.branch)!;
+        expect(
+          invoice.entries.map((e) => e.itemId),
+          unorderedEquals([a.id, b.id]),
+        );
+        expect(w.counts.draft(w.branch), isEmpty);
+        expect([a.qty, b.qty], [first, second]);
+        expect(key('approve-count'), findsOneWidget);
+        await tap(t, key('approve-count'));
+        expect([a.qty, b.qty], [first - 1, second + 2]);
+        expect(w.counts.history(w.branch).single.id, invoice.id);
+        await stage(a, first);
+        await tap(t, key('finish-count'));
+        await tap(t, key('submit-count'));
+        final next = w.counts.pending(w.branch)!;
+        expect(next.id, isNot(invoice.id));
+        expect(next.entries.single.itemId, a.id);
+        await tap(t, key('reject-count'));
+        expect(w.counts.draft(w.branch).single.itemId, a.id);
+        expect([a.qty, b.qty], [first - 1, second + 2]);
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
+  test(
+    'Count receipt verification rejects missing, duplicated or altered lines',
+    () {
+      final one = {'stock_id': '1', 'expected': 2, 'counted': 3};
+      final two = {'stock_id': '2', 'expected': 7, 'counted': 3};
+      final session = [one, two];
+      expect(CountBatches.matchesReport(session, [two, one], 'B'), isTrue);
+      expect(CountBatches.matchesReport(session, [one], 'B'), isFalse);
+      expect(CountBatches.matchesReport(session, [one, one], 'B'), isFalse);
+      expect(
+        CountBatches.matchesReport(session, [
+          one,
+          {...two, 'counted': 2},
+        ], 'B'),
+        isFalse,
+      );
+    },
+  );
+  test(
+    'Count readback checks actual shelves and expiry even when totals agree',
+    () {
+      final first = {'location_id': 'a', 'expected': 3, 'counted': 1};
+      final second = {'location_id': 'b', 'expected': 2, 'counted': 4};
+      final row = {
+        'stock_id': 'x',
+        'expected': 5,
+        'counted': 5,
+        'expiration_date': '2031-01-30',
+        'placements': [first, second],
+      };
+      bool verified(Map<String, dynamic> actual) =>
+          CountBatches.matchesReport([row], [actual], 'B');
+      expect(
+        verified({
+          ...row,
+          'placements': [
+            {...second, 'code': 'B-1', 'counted': '4.00'},
+            first,
+          ],
+        }),
+        isTrue,
+      );
+      expect(verified({...row, 'expiration_date': '2031-01-31'}), isFalse);
+      expect(
+        verified({
+          ...row,
+          'placements': [
+            {...first, 'counted': 2},
+            {...second, 'counted': 3},
+          ],
+        }),
+        isFalse,
+      );
+    },
+  );
   testWidgets(
     'A count compares against the selected shelf and never the other shelf or branch',
     (t) async {
@@ -111,14 +226,17 @@ void main() {
       await enter(t, 'count-search', '${first.lot} N-008');
       expect(key('count-item-${first.id}'), findsNothing);
       await tap(t, key('count-item-${sibling.id}'));
+      expect(find.textContaining('Unit cost'), findsNothing);
       await enter(t, 'amount', '4');
       await enter(t, 'count-minimum', '3');
       expect(t.widget<Text>(key('count-difference')).data, '-3');
       expect(sibling.qty, 7);
       await tap(t, key('confirm-operation'));
+      expect(find.textContaining('Cost '), findsNothing);
       expect(sibling.qty, 7);
       expect(sibling.minimum, 0);
       expect(w.counts.draft(w.branch).single.delta, -3);
+      await tap(t, key('finish-count'));
       await tap(t, key('submit-count'));
       expect(sibling.qty, 7);
       expect(w.counts.pending(w.branch), isNotNull);
@@ -158,10 +276,12 @@ void main() {
       expect(draft.shelf, 'B-01');
       expect(draft.delta, 0);
       expect(row.shelf, originalShelf);
+      await tap(t, key('finish-count'));
       await tap(t, key('submit-count'));
       await tap(t, key('reject-count'));
       expect(row.shelf, originalShelf);
       expect(w.counts.draft(w.branch).single.shelf, 'B-01');
+      await tap(t, key('finish-count'));
       await tap(t, key('submit-count'));
       expect(row.shelf, originalShelf);
       await tap(t, key('approve-count'));
@@ -178,6 +298,106 @@ void main() {
       expect(t.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'Only approval updates existing lot details, keeping cost, identity and history',
+    (t) async {
+      final w = Workspace(StockBook.demo());
+      final item = w.items.first;
+      final other = w.book.items.firstWhere(
+        (i) => i.branch != w.branch && i.spec == item.spec,
+      );
+      final original = item.toJson(), otherBefore = other.toJson();
+      final oldLog = w.log.where((m) => m.itemId == item.id).toList();
+      await start(t, w, 1280);
+      await tap(t, key('count-item-${item.id}'));
+      await enter(t, 'count-lot', 'CORRECTED-A');
+      await enter(t, 'count-expiry', '2032-02-29');
+      await enter(t, 'count-sale-net', '5500.5');
+      await enter(t, 'amount', '11');
+      await tap(t, key('confirm-operation'));
+      await tap(t, key('finish-count'));
+      await tap(t, key('submit-count'));
+      expect(item.toJson(), original);
+      await tap(t, key('reject-count'));
+      expect(item.toJson(), original);
+      await tap(t, key('finish-count'));
+      await tap(t, key('submit-count'));
+      await tap(t, key('approve-count'));
+      expect(w.book.item(item.id), same(item));
+      expect(item.lot, 'CORRECTED-A');
+      expect(item.expiry, DateTime(2032, 2, 29));
+      expect(item.lotSaleNet, 5500.5);
+      expect(item.qty, 11);
+      expect(item.price, original['price']);
+      expect(other.toJson(), otherBefore);
+      expect(w.log, containsAll(oldLog));
+      expect(w.log.first.itemId, item.id);
+      expect(
+        w.counts.history(w.branch).first.entries.single.lot,
+        original['lot'],
+      );
+      final saved = StockBook.fromJson(w.book.toJson()).item(item.id);
+      expect(saved.toJson(), item.toJson());
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  test('A split lot correction requires consistent changes on every shelf', () {
+    final w = Workspace(StockBook.demo());
+    final first = w.items.first;
+    final second = w.book.addLot(
+      branch: w.branch,
+      spec: first.spec,
+      shelf: 'B-01',
+      lot: first.lot,
+      expiry: first.expiry,
+      price: first.price,
+      minimum: 4,
+    );
+    void stage(Item i, num price) => w.counts.stage(
+      w,
+      CountEntry(
+        id: i.id,
+        itemId: i.id,
+        variantId: i.spec.id,
+        name: i.name,
+        ref: i.ref,
+        shelf: i.shelf,
+        lot: i.lot,
+        expiry: i.expiry,
+        observedLot: 'NEW-CODE',
+        observedExpiry: '',
+        netPrice: price,
+        price: i.price,
+        minimum: i.minimum,
+        before: i.qty,
+        previousMinimum: i.minimum,
+        movements: w.log.where((m) => m.itemId == i.id).length,
+        quantity: 7,
+        note: '',
+        time: DateTime.now(),
+      ),
+    );
+    final before = jsonEncode(w.book.toJson());
+    stage(first, 0);
+    for (final includeSecond in [false, true]) {
+      if (includeSecond) stage(second, 10);
+      w.counts.submit(w);
+      expect(() => w.counts.approve(w), throwsStateError);
+      expect(jsonEncode(w.book.toJson()), before);
+      w.counts.reject(w);
+    }
+    stage(second, 0);
+    w.counts.submit(w);
+    w.counts.approve(w);
+    for (final i in [first, second]) {
+      expect(i.lot, 'NEW-CODE');
+      expect(i.expiry, isNull);
+      expect(i.lotSaleNet, 0);
+      expect(i.qty, 7);
+    }
+  });
 
   testWidgets(
     'Count a new catalog variant by barcode with one generated lot on a searched shelf',
@@ -199,14 +419,15 @@ void main() {
       await tap(t, key('option-count-shelf-A-01'));
       expect(key('count-gross'), findsNothing);
       expect(key('count-net'), findsNothing);
-      expect(t.widget<TextField>(key('count-cost')).controller!.text, '1000');
-      await enter(t, 'count-cost', '2000');
+      expect(key('count-cost'), findsNothing);
+      expect(find.textContaining('өртөг'), findsNothing);
       await enter(t, 'count-sale-net', '3200');
       expect(
         t.widget<TextField>(key('count-sale-gross')).controller!.text,
         '3520',
       );
-      expect(w.drafts[draftKey]['cost'], '2000');
+      expect(w.drafts[draftKey], isNot(contains('cost')));
+      expect(w.drafts[draftKey], isNot(contains('net')));
       expect(w.drafts[draftKey], isNot(contains('gross')));
       await enter(t, 'amount', '5');
       await enter(t, 'count-expiry', '2029-02-31');
@@ -215,10 +436,12 @@ void main() {
       await enter(t, 'count-expiry', '2029-02-28');
       await tap(t, key('confirm-operation'));
       expect(w.items.where((i) => i.spec == v), isEmpty);
+      await tap(t, key('finish-count'));
       await tap(t, key('submit-count'));
       expect(w.items.where((i) => i.spec == v), isEmpty);
       await tap(t, key('reject-count'));
       expect(w.items.where((i) => i.spec == v), isEmpty);
+      await tap(t, key('finish-count'));
       await tap(t, key('submit-count'));
       await tap(t, key('approve-count'));
       final saved = w.items.singleWhere((i) => i.spec == v);
@@ -226,7 +449,7 @@ void main() {
       expect(saved.shelf, 'A-01');
       expect(saved.expiry, DateTime(2029, 2, 28));
       expect(saved.qty, 5);
-      expect(saved.price, 2000);
+      expect(saved.price, 0);
       expect(saved.lotSaleNet, 3200);
       expect(
         StockBook.fromJson(w.book.toJson()).item(saved.id).lotSaleNet,
@@ -264,6 +487,7 @@ void main() {
       final draft = Workspace(StockBook.demo())..restore(saved!);
       expect(draft.counts.draft(w.branch).single.quantity, 89);
       expect(draft.book.item(item.id).qty, before);
+      await tap(t, key('finish-count'));
       await tap(t, key('submit-count'));
       await restored.pending;
       final request = Workspace(StockBook.demo(), save: (s) async => saved = s)

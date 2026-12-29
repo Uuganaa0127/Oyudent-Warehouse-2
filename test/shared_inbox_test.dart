@@ -8,11 +8,13 @@ import 'package:material_ui/material_ui.dart';
 import 'package:oyudent_warehouse/login_api.dart';
 import 'package:oyudent_warehouse/main.dart';
 import 'package:oyudent_warehouse/stock.dart';
+import 'package:oyudent_warehouse/warehouse_api.dart';
 
 /// One branch on a server that several devices share.
 class Server {
   final invoices = <String, Map<String, dynamic>>{};
   final requests = <String, Map<String, dynamic>>{};
+  final requestAuthors = <String, String>{};
   final closed = <String, String>{};
   final orders = <Map<String, dynamic>>[];
   final deleted = <String>[];
@@ -26,10 +28,21 @@ class Server {
     code,
   );
 
-  Future<http.Response> call(http.Request r) async {
+  Future<http.Response> call(http.Request r, String author) async {
     final path = r.url.path.replaceFirst('/admin/api/v1', '');
     final parts = path.split('/');
-    Map<String, dynamic> body() => jsonDecode(r.body);
+    Map<String, dynamic> body() => jsonDecode(utf8.decode(r.bodyBytes));
+    http.Response close(Map<String, dynamic> entries, Set<String> allowed) {
+      expectSync(r.method, 'POST');
+      final id = parts[3], status = body()['status'];
+      if (!allowed.contains(status)) return reply(null, 422);
+      if (entries.remove(id) == null && closed[id] != status) {
+        return reply(null, 409);
+      }
+      closed[id] = status;
+      return reply(true);
+    }
+
     if (path.startsWith('/warehouse/incoming') ||
         path.startsWith('/warehouse/product-requests')) {
       if (!shared) return reply(null, 404);
@@ -39,26 +52,43 @@ class Server {
       return reply({'items': invoices.values.toList()});
     }
     if (path == '/warehouse/incoming') {
-      final data = body(), old = invoices[body()['id']];
-      final duplicate = invoices.values.any(
-        (e) => e['id'] != data['id'] && e['number'] == data['number'],
-      );
-      if (duplicate || (old?['version'] ?? 0) != data['version']) {
-        return reply(null, 409);
+      expectSync(r.method, 'POST');
+      final data = body();
+      final id = data['id'], old = invoices[id];
+      data['number'] = data['number'].trim();
+      data['supplier'] = data['supplier'].trim();
+      if (data['number'].isEmpty || data['payload'] is! Map) {
+        return reply(null, 422);
       }
+      final duplicate = invoices.values.any(
+        (e) =>
+            e['id'] != id &&
+            e['number'].toLowerCase() == data['number'].toLowerCase() &&
+            e['supplier'].toLowerCase() == data['supplier'].toLowerCase(),
+      );
+      if (duplicate || closed.containsKey(id)) return reply(null, 409);
+      // Go accepts an identical retry if the first create reply was lost.
+      if (data['version'] == 0 && old != null) {
+        if (old['version'] != 1 ||
+            old['author'] != author ||
+            !equals(old['payload']).matches(data['payload'], {})) {
+          return reply(null, 409);
+        }
+        return reply({'id': id, 'version': 1});
+      }
+      if ((old?['version'] ?? 0) != data['version']) return reply(null, 409);
       final version = (data['version'] as int) + 1;
-      invoices[data['id']] = {
+      invoices[id] = {
         ...data,
         'version': version,
-        'author': 'A',
+        'author': author,
         'updated_at': '2026-12-28T01:00:00Z',
       };
-      return reply({'id': data['id'], 'version': version});
+      return reply({'id': id, 'version': version});
     }
     if (path.startsWith('/warehouse/incoming/')) {
-      if (invoices.remove(parts[3]) == null) return reply(null, 409);
-      closed[parts[3]] = body()['status'];
-      return reply(true);
+      expectSync(path, '/warehouse/incoming/${parts[3]}/close');
+      return close(invoices, {'received', 'cancelled'});
     }
     if (path == '/warehouse/product-requests' && r.method == 'GET') {
       return reply({
@@ -68,23 +98,36 @@ class Server {
       });
     }
     if (path == '/warehouse/product-requests') {
-      requests[body()['id']] = {
-        ...body(),
-        'author': 'A',
-        'created_at': '2026-12-28T01:00:00Z',
-      };
-      return reply(true);
+      expectSync(r.method, 'POST');
+      final data = body(), id = data['id'];
+      if (requestAuthors.putIfAbsent(id, () => author) != author) {
+        return reply(null, 409);
+      }
+      if (!closed.containsKey(id)) {
+        requests.putIfAbsent(
+          id,
+          () => {
+            ...data,
+            'author': author,
+            'created_at': '2026-12-28T01:00:00Z',
+          },
+        );
+      }
+      return reply({'id': id});
     }
     if (path.endsWith('/resolve')) {
-      if (requests.remove(parts[3]) == null) return reply(null, 409);
-      closed[parts[3]] = body()['status'];
-      return reply(true);
+      expectSync(path, '/warehouse/product-requests/${parts[3]}/resolve');
+      return close(requests, {'registered', 'rejected'});
     }
     if (path.startsWith('/warehouse/product-requests/')) {
+      expectSync(r.method, 'GET');
       photoReads++;
+      if (!requests.containsKey(parts[3])) return reply(null, 409);
       return reply(requests[parts[3]]);
     }
     if (r.method == 'DELETE') {
+      expectSync(path, '/warehouse/locations/${parts.last}');
+      expectSync(r.url.queryParameters['branch_id'], '12');
       if (shelfInUse) return reply(null, 409);
       deleted.add(parts.last);
       return reply(true);
@@ -152,7 +195,10 @@ class Server {
   }
 
   Workspace device(String account) =>
-      Workspace(StockBook.empty(), apiClient: MockClient(call))..enter(
+      Workspace(
+        StockBook.empty(),
+        apiClient: MockClient((r) => call(r, account)),
+      )..enter(
         account: LoginSession(
           token: 't',
           displayName: account,
@@ -168,11 +214,15 @@ Future<void> settle(Workspace w) async {
   expect(w.onlineError, isEmpty);
 }
 
-Map<String, dynamic> invoice(String number, {String id = '1700000000'}) => {
+Map<String, dynamic> invoice(
+  String number, {
+  String id = '1700000000',
+  String supplier = 'Supplier',
+}) => {
   'id': id,
   'branch': 'oyudent',
   'number': number,
-  'supplier': 'Supplier',
+  'supplier': supplier,
   'updated': '2026-12-28T00:00:00.000',
   'rows': [
     {'ref': 'REF-1', 'qty': 2},
@@ -244,13 +294,56 @@ void main() {
       expect(draft['supplier'], 'From B');
       expect(draft['invoiceDate'], '2026-12-21');
 
-      b.arrivals.add(invoice('IN-1', id: '1800000000'));
+      b.arrivals.add(invoice(' in-1 ', id: '1800000000', supplier: 'from a'));
       await b.syncInbox();
       expect(server.invoices, hasLength(1));
       expect(
         b.incomingPending.where((e) => e['issue'] == 'duplicate'),
         hasLength(1),
       );
+    },
+  );
+
+  test(
+    'Incoming retries preserve one version per invoice and supplier',
+    () async {
+      final server = Server();
+      final a = server.device('a'), b = server.device('b');
+      await settle(a);
+      await settle(b);
+      final id = newRecordId();
+      Future<int> create(Workspace w, {int quantity = 1}) =>
+          w.api!.saveIncoming(
+            '12',
+            id: id,
+            number: 'IN-1',
+            supplier: 'Clinic A',
+            version: 0,
+            payload: {
+              'rows': [
+                {'ref': 'REF-1', 'qty': quantity},
+              ],
+            },
+          );
+      final conflict = throwsA(
+        isA<WarehouseApiException>().having((e) => e.statusCode, 'status', 409),
+      );
+      expect(await create(a), 1);
+      expect(await create(a), 1);
+      await expectLater(create(a, quantity: 2), conflict);
+      await expectLater(create(b), conflict);
+      expect(server.invoices, hasLength(1));
+      b.arrivals.add(invoice('IN-1', supplier: 'Clinic B'));
+      await b.syncInbox();
+      expect(
+        b.incomingPending.map((e) => e['supplier']),
+        unorderedEquals(['Clinic A', 'Clinic B']),
+      );
+      await a.api!.closeIncoming('12', id, 'received');
+      await a.api!.closeIncoming('12', id, 'received');
+      await expectLater(a.api!.closeIncoming('12', id, 'cancelled'), conflict);
+      await expectLater(create(a), conflict);
+      expect(server.invoices.values.single['supplier'], 'Clinic B');
     },
   );
 
@@ -288,8 +381,20 @@ void main() {
       await b.syncInbox();
       expect(b.pendingProducts.single.photos, ['iVBORw0KGgo=']);
       expect(server.photoReads, 1);
+      final id = b.pendingProducts.single.id;
       b.closeRequest(b.pendingProducts.single, 'registered');
       await b.syncInbox();
+      await b.api!.resolveProductRequest('12', id, 'registered');
+      await expectLater(
+        b.api!.resolveProductRequest('12', id, 'rejected'),
+        throwsA(
+          isA<WarehouseApiException>().having(
+            (e) => e.statusCode,
+            'status',
+            409,
+          ),
+        ),
+      );
       expect(server.closed.values, ['registered']);
       await a.syncInbox();
       expect(a.requests, isEmpty);

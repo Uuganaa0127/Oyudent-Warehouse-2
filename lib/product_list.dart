@@ -195,6 +195,19 @@ class _LoadProductVariantsState extends State<_LoadProductVariants> {
   }
 }
 
+// A variant may span shelves and several received batches. Use its catalog
+// number only when the selected branch has no recorded lot for that variant.
+Set<String> _catalogLots(Variant variant, Iterable<Item> holdings) {
+  final codes = {
+    for (final item in holdings)
+      if (item.lot.trim().isNotEmpty) item.lot.trim(),
+  };
+  if (codes.isEmpty && variant.barcode.trim().isNotEmpty) {
+    codes.add(variant.barcode.trim());
+  }
+  return codes;
+}
+
 extension _FullCatalog on _HomeState {
   Widget _catalogPhoto(
     List<Variant> specs,
@@ -297,6 +310,8 @@ extension _FullCatalog on _HomeState {
   /// The catalog is shared between branches. Only stock, lots and requests
   /// on this page are scoped to the selected branch.
   Widget allProducts(double width) {
+    String mnName(Product p) =>
+        (w.remote?.catalogMongolianName(p) ?? p.mongolianName).trim();
     final words = _searchWords(query);
     final selectedBrand = brandKey(catalogBrand);
     final holdings = <String, List<Item>>{};
@@ -321,7 +336,7 @@ extension _FullCatalog on _HomeState {
       }
       final title = [
         p.name,
-        p.mongolianName,
+        mnName(p),
         p.manufacturer,
         p.code,
         p.category,
@@ -387,6 +402,36 @@ extension _FullCatalog on _HomeState {
       final p = entry.key;
       final specs = entry.value;
       final needsVariants = w.remote?.needsVariantsFor(p) == true;
+      final available = w.remote?.stockAvailable != false;
+      final mn = mnName(p);
+      final showMnFirst = w.mn && mn.isNotEmpty;
+      final secondary = showMnFirst ? p.name : mn;
+      final compact = width < 720;
+      final codes = <String>{
+        for (final variant in specs)
+          ..._catalogLots(
+            variant,
+            available ? holdings[variant.id] ?? const [] : const [],
+          ),
+      };
+      final lotText = codes.isEmpty
+          ? '—'
+          : [
+              codes.take(3).join(', '),
+              if (codes.length > 3) '+${codes.length - 3}',
+            ].join('  ');
+      final lotSummary = Tooltip(
+        message: codes.join(', '),
+        child: Text(
+          compact ? '${w.barcodeLotLabel}  $lotText' : lotText,
+          key: ValueKey('catalog-lots-${p.id}'),
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: txt(13, FontWeight.w700, codes.isEmpty ? muted : teal),
+        ),
+      );
+      final editLabel = t('Edit product', 'Бараа засах');
+      final editKey = ValueKey('edit-product-${p.id}');
       final qty = specs.fold<int>(
         0,
         (s, v) =>
@@ -408,32 +453,86 @@ extension _FullCatalog on _HomeState {
             leading: width < 445
                 ? null
                 : _catalogPhoto(specs, holdings, product: true, parent: p),
-            title: label(p.name, weight: FontWeight.w700, lines: 2, size: 15),
-            subtitle: label(
-              [
-                p.manufacturer,
-                w.category(p.category),
-                if (needsVariants && specs.isEmpty)
-                  t(
-                    'Open to load variants',
-                    'Хувилбаруудыг татахын тулд нээнэ үү',
-                  )
-                else
-                  t(
-                    specs.length == 1
-                        ? '1 variant'
-                        : '${specs.length} variants',
-                    '${specs.length} хувилбар',
+            title: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      label(
+                        showMnFirst ? mn : p.name,
+                        weight: FontWeight.w700,
+                        lines: 2,
+                        size: 15,
+                      ),
+                      if (secondary.isNotEmpty && mn != p.name) ...[
+                        gap(2),
+                        label(secondary, size: 14, lines: 2),
+                      ],
+                      if (!compact) gap(4),
+                      label(
+                        [
+                          p.manufacturer,
+                          w.category(p.category),
+                          if (needsVariants && specs.isEmpty)
+                            t(
+                              'Open to load variants',
+                              'Хувилбаруудыг татахын тулд нээнэ үү',
+                            )
+                          else
+                            t(
+                              specs.length == 1
+                                  ? '1 variant'
+                                  : '${specs.length} variants',
+                              '${specs.length} хувилбар',
+                            ),
+                          if (available) t('$qty in stock', 'Үлдэгдэл $qty'),
+                        ].where((s) => s.isNotEmpty).join('  ·  '),
+                        color: muted,
+                        size: 12,
+                        lines: 2,
+                      ),
+                    ],
                   ),
-                if (w.remote?.stockAvailable != false)
-                  t('$qty in stock', 'Үлдэгдэл $qty'),
-              ].where((s) => s.isNotEmpty).join('  ·  '),
-              color: muted,
-              size: 12,
-              lines: 2,
+                ),
+                gap(10),
+                if (compact)
+                  IconButton(
+                    key: editKey,
+                    tooltip: editLabel,
+                    onPressed: () => editProduct(p),
+                    icon: Icon(Icons.edit_outlined, size: 19, color: indigo),
+                  )
+                else ...[
+                  SizedBox(
+                    width: math.min(310, width * .27),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        label(w.barcodeLotLabel, color: muted, size: 12),
+                        gap(3),
+                        lotSummary,
+                      ],
+                    ),
+                  ),
+                  gap(10),
+                  TextButton.icon(
+                    key: editKey,
+                    onPressed: () => editProduct(p),
+                    icon: const Icon(Icons.edit_outlined, size: 18),
+                    label: Text(editLabel),
+                  ),
+                ],
+              ],
             ),
+            subtitle: compact
+                ? Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: lotSummary,
+                  )
+                : null,
             children: [
-              const Divider(height: 1, color: line),
+              Divider(height: 1, color: line),
               if (needsVariants)
                 _LoadProductVariants(w, p)
               else
@@ -466,9 +565,11 @@ extension _FullCatalog on _HomeState {
   Widget _catalogVariant(Variant v, List<Item> lots, double width) {
     final quantity = lots.fold<int>(0, (s, i) => s + i.qty);
     final available = w.remote?.stockAvailable != false;
+    final numbers = _catalogLots(v, available ? lots : const []);
+    final codes = numbers.isEmpty ? '—' : numbers.join(', ');
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 12),
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         border: Border(top: BorderSide(color: line)),
       ),
       child: Column(
@@ -495,7 +596,7 @@ extension _FullCatalog on _HomeState {
                     ),
                     gap(4),
                     SelectableText(
-                      'REF ${v.ref}   ·   ${t("Barcode", "Баркод")} ${v.barcode}',
+                      'REF ${v.ref}   ·   ${w.barcodeLotLabel}  $codes',
                       style: txt(13, FontWeight.w500, muted),
                     ),
                     gap(4),
@@ -558,7 +659,9 @@ extension _FullCatalog on _HomeState {
                 key: ValueKey('label-${v.id}'),
                 onPressed: () => showBarcodeLabel(context, w, v),
                 icon: const Icon(Icons.print_outlined, size: 17),
-                label: Text(t('Barcode / QR label', 'Баркод / QR хэвлэх')),
+                label: Text(
+                  t('Lot number / QR label', 'Цувралын дугаар / QR хэвлэх'),
+                ),
               ),
               TextButton.icon(
                 key: ValueKey('receive-${v.id}'),
@@ -624,8 +727,7 @@ extension _FullCatalog on _HomeState {
             builder: (page) => Column(
               children: [
                 for (final request in page) ...[
-                  if (page.first != request)
-                    const Divider(height: 12, color: line),
+                  if (page.first != request) Divider(height: 12, color: line),
                   InkWell(
                     key: ValueKey('request-${request.id}'),
                     borderRadius: radius(8),
@@ -673,7 +775,7 @@ extension _FullCatalog on _HomeState {
                             color: indigo,
                             weight: FontWeight.w700,
                           ),
-                          const Icon(
+                          Icon(
                             Icons.chevron_right_rounded,
                             color: indigo,
                             size: 18,

@@ -91,6 +91,13 @@ class Locations {
   String warehouseFor(Branch b, String shelf) =>
       _owners[b]![_key(shelf)] ?? main;
 
+  String? _registeredShelf(Branch branch, String code) {
+    final key = _key(code);
+    final owner = _owners[branch]![key];
+    if (owner == null) return null;
+    return _sites[branch]![owner]!.where((s) => _key(s) == key).firstOrNull;
+  }
+
   List<String> shelves(Branch branch, StockBook book, {String? warehouse}) {
     final unique = <String, String>{};
     for (final entry in _sites[branch]!.entries) {
@@ -103,10 +110,28 @@ class Locations {
         unique.putIfAbsent(_key(item.shelf), () => item.shelf.trim());
       }
     }
-    return unique.values
-        .where((s) => warehouse == null || warehouseFor(branch, s) == warehouse)
-        .toList()
-      ..sort((a, b) => _key(a).compareTo(_key(b)));
+    // Sort printed numbers numerically (shelf 2 before shelf 10). Build each
+    // sort key once, including for large directories of older custom labels.
+    final ordered = <(String, String)>[];
+    for (final entry in unique.entries) {
+      if (warehouse != null && warehouseFor(branch, entry.value) != warehouse) {
+        continue;
+      }
+      final key = entry.key;
+      final address = ShelfAddress.parse(key);
+      ordered.add((
+        address == null
+            ? key
+            : [
+                address.prefix,
+                for (final n in [address.section, address.shelf, address.level])
+                  n.toString().padLeft(19, '0'),
+              ].join('-'),
+        entry.value,
+      ));
+    }
+    ordered.sort((a, b) => a.$1.compareTo(b.$1));
+    return [for (final entry in ordered) entry.$2];
   }
 
   void addWarehouse(Branch b, String name, {String address = ''}) {
@@ -284,43 +309,207 @@ class _ShelfDraft {
   void apply(WarehousePlan plan) => plan.addRack(first, numberedLevels: levels);
 }
 
+/// Keep printed numbers independent of the server's warehouse and location IDs.
+/// A draft can already contain shelves that are not in the directory yet.
+class _ShelfNumbers {
+  _ShelfNumbers(this.prefix);
+  final String prefix;
+  final _bySite = <String, Set<int>>{};
+  final _shelves = <int, Set<int>>{};
+
+  int? sectionNumber(String value) {
+    final raw = value.trim().toUpperCase();
+    final digits = raw.startsWith('$prefix-') ? raw.substring(2) : raw;
+    if (!RegExp(r'^\d{1,8}$').hasMatch(digits)) return null;
+    final n = int.tryParse(digits) ?? 0;
+    return n > 0 ? n : null;
+  }
+
+  void include(String site, String code) {
+    final address = ShelfAddress.parse(code);
+    if (address != null && address.prefix == prefix) {
+      (_bySite[site] ??= {}).add(address.section);
+      (_shelves[address.section] ??= {}).add(address.shelf);
+    } else if (code.toUpperCase().startsWith('$prefix-')) {
+      // A legacy C-1 label may suggest a section, but never occupies a shelf.
+      final n = sectionNumber(code);
+      if (n != null) _shelves.putIfAbsent(n, () => {});
+    }
+  }
+
+  List<int> get choices => ({1, ..._shelves.keys}.toList()..sort());
+
+  int suggestedSection(String site) => _bySite[site]?.reduce(math.min) ?? 1;
+
+  int suggestedShelf(int section) {
+    var number = 1;
+    while (occupied(section, number)) {
+      number++;
+    }
+    return number;
+  }
+
+  bool occupied(int section, int shelf) =>
+      _shelves[section]?.contains(shelf) ?? false;
+}
+
+Widget _shelfPath(
+  ShelfAddress address,
+  String Function(String, String) t, {
+  int? lastLevel,
+}) {
+  final branch = address.prefix == 'C' ? 'C · Centech' : 'O · Oyudent';
+  final parts = [
+    (t('Branch', 'Салбар'), branch),
+    (t('Section', 'Хэсэг'), address.section.toString()),
+    (t('Shelf', 'Тавиур'), address.shelf.toString()),
+    (
+      t('Level', 'Давхар'),
+      lastLevel != null && lastLevel > 1
+          ? '1–$lastLevel'
+          : address.level.toString(),
+    ),
+  ];
+  return Container(
+    decoration: BoxDecoration(
+      color: navy,
+      borderRadius: BorderRadius.circular(12),
+    ),
+    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+    child: Row(
+      children: [
+        for (var i = 0; i < parts.length; i++) ...[
+          if (i != 0)
+            Container(height: 29, width: 1, color: const Color(0xff39516d)),
+          Expanded(
+            flex: [14, 12, 9, 9][i],
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Column(
+                children: [
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      parts[i].$1,
+                      style: txt(12, FontWeight.w500, onNavyMuted),
+                    ),
+                  ),
+                  gap(4),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      parts[i].$2,
+                      style: txt(15, FontWeight.w700, white),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ],
+    ),
+  );
+}
+
 Future<_ShelfDraft?> _newShelf(
   BuildContext context, {
+  required Workspace w,
   required Branch branch,
   required String warehouse,
   required Set<String> reserved,
   required String Function(String, String) t,
   List<String>? warehouses,
+  Iterable<String> planned = const [],
   bool full = false,
 }) {
   final draft = warehouses == null;
   final prefix = branch == Branch.centech ? 'C' : 'O';
   final company = branch == Branch.centech ? 'Centech' : 'Oyudent';
-  var number = 1;
-  while (reserved.any((s) => s.startsWith('$prefix-$number-'))) {
-    number++;
+  final numbers = _ShelfNumbers(prefix);
+  for (final code in w.shelves) {
+    final source = w.remote;
+    final printed = source?.locationCode(source.locationId(code)) ?? '';
+    numbers.include(
+      w.locations.warehouseFor(branch, code),
+      printed.isEmpty ? code : printed,
+    );
   }
-  var name = '$number', destination = warehouse, levels = 3;
-  String? error;
+  for (final code in planned) {
+    numbers.include(warehouse, code);
+  }
+  var destination = warehouse, levels = 3;
+  String? error, sectionError;
+  final shelfInput = TextEditingController();
+  late String sectionNumber;
+  final choices = numbers.choices;
+  var sectionRevision = 0;
+  bool autoShelf = true;
 
-  (String, bool, int?, List<String>) currentAddress() {
-    final raw = name.trim();
+  void chooseSection(String input, {bool select = false}) {
+    sectionNumber = input;
+    error = sectionError = null;
+    final n = numbers.sectionNumber(input);
+    if (select) sectionRevision++;
+    if (n != null && (autoShelf || select)) {
+      shelfInput.text = numbers.suggestedShelf(n).toString();
+      autoShelf = true;
+    }
+  }
+
+  void setDestination(String site) {
+    destination = site;
+    chooseSection('$prefix-${numbers.suggestedSection(site)}', select: true);
+  }
+
+  setDestination(warehouse);
+
+  (String, bool, ShelfAddress?, List<String>) currentAddress() {
+    final raw = shelfInput.text.trim();
     final numeric = RegExp(r'^\d+$').hasMatch(raw);
-    final rack = int.tryParse(raw);
-    final codes = numeric
-        ? [for (var n = 1; n <= levels; n++) '$prefix-$rack-$n']
-        : [raw];
-    return (raw, numeric, rack, codes);
+    if (!numeric) return (raw, false, ShelfAddress.parse(raw), [raw]);
+    final section = numbers.sectionNumber(sectionNumber) ?? 0;
+    final rack = int.tryParse(raw) ?? 0;
+    if (section < 1 || rack < 1) return (raw, true, null, const <String>[]);
+    final first = ShelfAddress(prefix, section, rack, 1);
+    return (
+      raw,
+      true,
+      first,
+      [for (var n = 1; n <= levels; n++) '${first.rack}-$n'],
+    );
   }
 
-  return showDialog<_ShelfDraft>(
+  final route = DialogRoute<_ShelfDraft>(
     context: context,
     builder: (c) => StatefulBuilder(
       builder: (c, refresh) {
         void submit() {
           // A scanner can submit before the preview renders the last edit.
-          final (raw, numeric, rack, codes) = currentAddress();
-          if (raw.isEmpty || numeric && (rack == null || rack < 1)) {
+          final (raw, numeric, address, codes) = currentAddress();
+          if (RegExp(r'^[CO]-\d+$', caseSensitive: false).hasMatch(raw)) {
+            refresh(() {
+              if (numbers.sectionNumber(raw) == null) {
+                error = t(
+                  'Use $prefix for $company',
+                  '$company салбарт $prefix үсэг ашиглана уу',
+                );
+              } else {
+                chooseSection(raw.toUpperCase(), select: true);
+              }
+            });
+            return;
+          }
+          if (numeric && numbers.sectionNumber(sectionNumber) == null) {
+            refresh(
+              () => sectionError = t(
+                'Enter a section like 1 or $prefix-1',
+                'Хэсгийг 1 эсвэл $prefix-1 гэж оруулна уу',
+              ),
+            );
+            return;
+          }
+          if (raw.isEmpty || numeric && address == null) {
             refresh(
               () => error = t(
                 'Enter a shelf number or code',
@@ -329,7 +518,17 @@ Future<_ShelfDraft?> _newShelf(
             );
             return;
           }
-          if (codes.any((s) => reserved.contains(Locations._key(s)))) {
+          if (address != null && address.prefix != prefix) {
+            refresh(
+              () => error = t(
+                'Use $prefix for $company',
+                '$company салбарт $prefix үсэг ашиглана уу',
+              ),
+            );
+            return;
+          }
+          if (codes.any((s) => reserved.contains(Locations._key(s))) ||
+              numeric && numbers.occupied(address!.section, address.shelf)) {
             refresh(
               () => error = t(
                 'Shelf code already used in this branch',
@@ -344,20 +543,30 @@ Future<_ShelfDraft?> _newShelf(
           );
         }
 
-        final (raw, numeric, rack, codes) = currentAddress();
+        final (raw, numeric, address, codes) = currentAddress();
         return AlertDialog(
           scrollable: true,
+          backgroundColor: lightSilver,
           insetPadding: const EdgeInsets.symmetric(
             horizontal: 16,
             vertical: 24,
           ),
-          title: Text(
-            t('Add shelf', 'Тавиур нэмэх'),
-            style: txt(20, FontWeight.w700),
+          title: Row(
+            children: [
+              Icon(Icons.shelves, color: indigo, size: 23),
+              gap(10),
+              Expanded(
+                child: Text(
+                  t('Add shelf', 'Тавиур нэмэх'),
+                  style: txt(20, FontWeight.w700),
+                ),
+              ),
+            ],
           ),
           content: SizedBox(
-            width: 365,
+            width: 448,
             child: Column(
+              key: ValueKey(destination),
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -379,16 +588,65 @@ Future<_ShelfDraft?> _newShelf(
                           ),
                         ),
                     ],
-                    onChanged: (v) => destination = v!,
+                    onChanged: (v) {
+                      if (v != null) refresh(() => setDestination(v));
+                    },
                   ),
-                  gap(15),
+                  gap(16),
+                ],
+                if (numeric ||
+                    raw.isEmpty ||
+                    RegExp(
+                      r'^[CO]-\d+$',
+                      caseSensitive: false,
+                    ).hasMatch(raw)) ...[
+                  KeyedSubtree(
+                    key: ValueKey(('section', sectionRevision)),
+                    child: TextFormField(
+                      key: const ValueKey('warehouse-number'),
+                      initialValue: sectionNumber,
+                      maxLength: 10,
+                      textInputAction: TextInputAction.next,
+                      decoration: InputDecoration(
+                        labelText: t('Section', 'Хэсэг'),
+                        hintText: '$prefix-1',
+                        helperText: t(
+                          'Reuse a section or enter a new number',
+                          'Хэсгээ дахин сонгох эсвэл шинэ дугаар оруулах',
+                        ),
+                        helperMaxLines: 2,
+                        suffixIcon: PopupMenuButton<int>(
+                          key: const ValueKey('section-picker'),
+                          tooltip: t('Choose section', 'Хэсэг сонгох'),
+                          icon: const Icon(Icons.expand_more_rounded),
+                          itemBuilder: (_) => [
+                            for (final n in choices)
+                              PopupMenuItem(
+                                key: ValueKey('pick-section-$prefix-$n'),
+                                value: n,
+                                child: Text('$prefix-$n'),
+                              ),
+                          ],
+                          onSelected: (n) => refresh(
+                            () => chooseSection('$prefix-$n', select: true),
+                          ),
+                        ),
+                        counterText: '',
+                        errorText: sectionError,
+                        errorMaxLines: 3,
+                      ),
+                      onChanged: (v) => refresh(() => chooseSection(v)),
+                    ),
+                  ),
+                  gap(16),
                 ],
                 TextFormField(
                   key: ValueKey(draft ? 'draft-shelf-name' : 'location-name'),
                   autofocus: true,
-                  initialValue: name,
+                  controller: shelfInput,
                   maxLength: 24,
                   decoration: InputDecoration(
+                    counterText: '',
                     labelText: t(
                       'Shelf number or custom code',
                       'Тавиурын дугаар эсвэл код',
@@ -397,19 +655,19 @@ Future<_ShelfDraft?> _newShelf(
                     errorMaxLines: 3,
                   ),
                   onChanged: (v) => refresh(() {
-                    name = v;
-                    error = null;
+                    autoShelf = v.isEmpty;
+                    error = sectionError = null;
                   }),
                   onFieldSubmitted: (_) => submit(),
                 ),
-                if (numeric && rack != null && rack > 0) ...[
-                  gap(7),
+                if (numeric) ...[
+                  gap(16),
                   DropdownButtonFormField<int>(
                     key: const ValueKey('shelf-levels'),
                     initialValue: levels,
                     isExpanded: true,
                     decoration: InputDecoration(
-                      labelText: t('Number of columns', 'Баганын тоо'),
+                      labelText: t('Number of levels', 'Давхрын тоо'),
                     ),
                     items: [
                       for (var n = 1; n <= 8; n++)
@@ -420,28 +678,30 @@ Future<_ShelfDraft?> _newShelf(
                       error = null;
                     }),
                   ),
-                  gap(14),
-                  Text(
-                    t(
-                      '$prefix = $company  ·  Shelf $rack  ·  Columns start at 1 from the left',
-                      '$prefix = $company  ·  $rack-р тавиур  ·  Зүүнээс 1-р багана эхэлнэ',
-                    ),
-                    style: txt(13, FontWeight.w400, muted),
-                  ),
+                ],
+                if (address != null) ...[
+                  gap(16),
+                  _shelfPath(address, t, lastLevel: numeric ? levels : null),
                   gap(8),
                   Wrap(
                     spacing: 6,
                     runSpacing: 6,
                     children: [for (final s in codes) badge(s, indigo)],
                   ),
-                ] else if (!numeric && raw.isNotEmpty)
+                ] else if (!numeric && raw.isNotEmpty) ...[
+                  gap(12),
                   Text(
                     t(
-                      'Custom code for the whole shelf',
-                      'Тавиур бүхэлдээ нэг кодтой байна',
+                      numbers.sectionNumber(raw) != null
+                          ? 'Select $raw to suggest the next shelf number'
+                          : 'Custom code for the whole shelf',
+                      numbers.sectionNumber(raw) != null
+                          ? '$raw хэсгийг сонгож дараагийн тавиурын дугаарыг авна уу'
+                          : 'Тавиур бүхэлдээ нэг кодтой байна',
                     ),
                     style: txt(13, FontWeight.w400, muted),
                   ),
+                ],
                 if (full) ...[
                   gap(10),
                   Text(
@@ -463,13 +723,37 @@ Future<_ShelfDraft?> _newShelf(
             FilledButton(
               key: ValueKey(draft ? 'draft-shelf-apply' : 'location-save'),
               onPressed: submit,
-              child: Text(draft ? t('Add', 'Нэмэх') : t('Save', 'Хадгалах')),
+              child: Text(
+                !numeric && numbers.sectionNumber(raw) != null
+                    ? t('Use section', 'Хэсэг сонгох')
+                    : draft
+                    ? t('Add', 'Нэмэх')
+                    : t('Save', 'Хадгалах'),
+              ),
             ),
           ],
         );
       },
     ),
   );
+  unawaited(route.completed.then((_) => shelfInput.dispose()));
+  return Navigator.of(context, rootNavigator: true).push(route);
+}
+
+enum _ShelfState {
+  empty(Color(0xff576c87)),
+  stocked(Color(0xff007969)),
+  near(Color(0xffa2530b)),
+  expired(Color(0xffbe2d4b));
+
+  const _ShelfState(this.color);
+  final Color color;
+  String caption(String Function(String, String) t) => switch (this) {
+    empty => t('Empty', 'Хоосон'),
+    stocked => t('In stock', 'Үлдэгдэлтэй'),
+    near => t('Expires ≤ 30 days', 'Хугацаа ≤ 30 хоног'),
+    expired => t('Expired', 'Хугацаа хэтэрсэн'),
+  };
 }
 
 class _RackScene extends StatefulWidget {
@@ -479,9 +763,11 @@ class _RackScene extends StatefulWidget {
     required this.quantity,
     required this.selected,
     required this.onSelect,
+    this.states = const {},
     required this.t,
   });
   final WarehousePlan plan;
+  final Map<String, _ShelfState> states;
   final Map<String, int> quantity;
   final String? selected;
   final ValueChanged<String> onSelect;
@@ -513,11 +799,13 @@ class _RackSceneState extends State<_RackScene> {
       children: [
         Expanded(
           child: Container(
-            decoration: const BoxDecoration(
+            decoration: BoxDecoration(
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
-                colors: [Color(0xfff5faff), Color(0xffe1eef9)],
+                colors: _night
+                    ? const [Color(0xff1c304b), Color(0xff233b5b)]
+                    : const [Color(0xfff5faff), Color(0xffe1eef9)],
               ),
             ),
             child: ClipRect(
@@ -537,6 +825,7 @@ class _RackSceneState extends State<_RackScene> {
                         final painter = _RackPainter(
                           widget.plan,
                           widget.quantity,
+                          widget.states,
                           widget.selected,
                           hover,
                           camera.dx,
@@ -582,7 +871,7 @@ class _RackSceneState extends State<_RackScene> {
                         child: Center(
                           child: Container(
                             decoration: BoxDecoration(
-                              color: ink,
+                              color: navy,
                               borderRadius: radius(8),
                             ),
                             padding: const EdgeInsets.symmetric(
@@ -668,6 +957,7 @@ class _RackPainter extends CustomPainter {
   _RackPainter(
     this.plan,
     this.quantity,
+    this.states,
     this.selected,
     this.hover,
     this.yaw,
@@ -677,6 +967,9 @@ class _RackPainter extends CustomPainter {
   final Map<String, int> quantity;
   final WarehousePlan plan;
   final String? selected, hover;
+  final Map<String, _ShelfState> states;
+  _ShelfState state(String code) =>
+      states[Locations._key(code)] ?? _ShelfState.empty;
   final double yaw, zoom, animation;
   final _hits = <(Path, String)>[];
   String? hit(Offset point) {
@@ -859,7 +1152,7 @@ class _RackPainter extends CustomPainter {
       final h = (selected == null ? .38 + .62 * animation : 1.0);
       final addresses = plan.levelCodes(code);
       final horizontal = plan.hasColumns(code);
-      final numbered = !horizontal && plan.numbered.contains(code);
+      final numbered = !horizontal && plan.hasVerticalLevels(code);
       if (lit) {
         flat(a - 54, b - 33, 0, 108, 66, 0xff315dc7);
         flat(a - 51, b - 30, 0, 102, 60, 0xffb4d8f7);
@@ -890,6 +1183,9 @@ class _RackPainter extends CustomPainter {
             final i = s > 0 ? j : addresses.length - 1 - j;
             final address = addresses[i];
             final chosen = focus != null && Locations.same(focus, address);
+            final status = states.isEmpty
+                ? 0xff4c80c4
+                : state(address).color.toARGB32();
             final left = a - 44 + i * span;
             cube(
               left,
@@ -899,7 +1195,7 @@ class _RackPainter extends CustomPainter {
               32,
               3 * h,
               chosen ? 0xffffe296 : 0xffa7ceef,
-              chosen ? 0xffffa228 : 0xff4c80c4,
+              chosen ? 0xffffa228 : status,
               chosen ? 0xffca7408 : 0xff2c527d,
             );
             if ((quantity[Locations._key(address)] ?? 0) > level) {
@@ -932,10 +1228,15 @@ class _RackPainter extends CustomPainter {
           }
           continue;
         }
-        final address = numbered ? addresses[level] : code;
-        final stock = quantity[Locations._key(address)] ?? 0;
+        final address = plan.addressAt(code, level + 1);
+        final stock = address == null
+            ? 0
+            : quantity[Locations._key(address)] ?? 0;
         final highlight =
-            numbered && focus != null && Locations.same(focus, address);
+            numbered &&
+            address != null &&
+            focus != null &&
+            Locations.same(focus, address);
         final shelfZ = z + (2 + level * 19) * h;
         cube(
           a - 44,
@@ -951,6 +1252,8 @@ class _RackPainter extends CustomPainter {
               : 0xffa7ceef,
           highlight
               ? 0xffffa228
+              : address != null && states.isNotEmpty
+              ? state(address).color.toARGB32()
               : lit
               ? 0xff235cca
               : 0xff4c80c4,
@@ -1009,14 +1312,18 @@ class _RackPainter extends CustomPainter {
         );
       }
       final anchor = p(a, b, z + (rackHeight + 1) * h);
+      var category = _ShelfState.empty;
+      for (final address in plan.levelCodes(code)) {
+        final candidate = state(address);
+        if (candidate.index > category.index) category = candidate;
+      }
+      final tagColor = states.isEmpty
+          ? const Color(0xff405e83)
+          : category.color;
       final text = TextPainter(
         text: TextSpan(
           text: focus ?? plan.rackTitle(code),
-          style: txt(
-            (scale * 14).clamp(10.5, 14.0),
-            FontWeight.w700,
-            lit ? white : ink,
-          ),
+          style: txt((scale * 14).clamp(10.5, 14.0), FontWeight.w700, white),
         ),
         textDirection: ui.TextDirection.ltr,
         maxLines: 1,
@@ -1036,7 +1343,7 @@ class _RackPainter extends CustomPainter {
       );
       canvas.drawRRect(
         RRect.fromRectAndRadius(tag, const Radius.circular(5)),
-        brush..color = lit ? indigo : white,
+        brush..color = lit ? const Color(0xff2459dc) : tagColor,
       );
       text.paint(canvas, tag.topLeft + const Offset(6, 2.5));
       text.dispose();
@@ -1073,8 +1380,11 @@ class _RackPainter extends CustomPainter {
           _hits.add((face, addresses[i]));
         }
       } else {
-        final slice = bounds.height / addresses.length;
-        for (int i = 0; i < addresses.length; i++) {
+        final slices = numbered ? levels : 1;
+        final slice = bounds.height / slices;
+        for (int i = 0; i < slices; i++) {
+          final address = plan.addressAt(code, i + 1);
+          if (address == null) continue;
           _hits.add((
             Path()..addRect(
               Rect.fromLTWH(
@@ -1084,7 +1394,7 @@ class _RackPainter extends CustomPainter {
                 slice,
               ),
             ),
-            addresses[i],
+            address,
           ));
         }
       }
@@ -1256,8 +1566,10 @@ class _PlanEditorState extends State<_PlanEditor> {
   Future<void> addShelf() async {
     final shelf = await _newShelf(
       context,
+      w: widget.w,
       branch: widget.branch,
       warehouse: widget.title,
+      planned: plan.codes,
       reserved: {...widget.reserved, ...plan.codes.map(Locations._key)},
       t: t,
       full: plan.positions.length == plan.columns * plan.rows,
@@ -1510,7 +1822,7 @@ class _PlanEditorState extends State<_PlanEditor> {
     return TextButton.icon(
       key: ValueKey('tool-${mode.name}'),
       style: TextButton.styleFrom(
-        backgroundColor: active ? soft : white,
+        backgroundColor: active ? soft : cardSurface,
         side: BorderSide(color: active ? indigo : line),
         minimumSize: const Size(0, 40),
         padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -1569,7 +1881,13 @@ class _PlanEditorState extends State<_PlanEditor> {
                           size: 19,
                           weight: FontWeight.w700,
                         ),
-                        label(widget.title, size: 13, color: muted),
+                        label(
+                          widget.title == Locations.main
+                              ? t('Main warehouse', 'Үндсэн агуулах')
+                              : widget.title,
+                          size: 13,
+                          color: muted,
+                        ),
                       ],
                     ),
                   ),
@@ -1597,7 +1915,7 @@ class _PlanEditorState extends State<_PlanEditor> {
                 ],
               ),
             ),
-            const Divider(height: 1, color: line),
+            Divider(height: 1, color: line),
             if (restored)
               Padding(
                 padding: EdgeInsets.symmetric(horizontal: pad),
@@ -1734,7 +2052,8 @@ class _PlanEditorState extends State<_PlanEditor> {
                           ),
                           stepper(
                             'layers',
-                            plan.numbered.contains(code)
+                            plan.numbered.contains(code) &&
+                                    ShelfAddress.parse(code) == null
                                 ? t('Columns', 'Багана')
                                 : t('Levels', 'Давхар'),
                             plan.tiers(code),
@@ -1863,7 +2182,7 @@ class _PlanEditorState extends State<_PlanEditor> {
                 padding: EdgeInsets.fromLTRB(pad, 0, pad, 8),
                 child: Text(error!, style: txt(13, FontWeight.w600, amber)),
               ),
-            const Divider(height: 1, color: line),
+            Divider(height: 1, color: line),
             Padding(
               padding: EdgeInsets.symmetric(horizontal: pad, vertical: 12),
               child: Row(
@@ -2056,7 +2375,7 @@ class _PlanPainter extends CustomPainter {
     final brush = Paint();
     Offset pos(int x, int y) => Offset(x * dx, y * dy);
     Rect cell(FloorCell p) => Rect.fromLTWH(p.$1 * dx, p.$2 * dy, dx, dy);
-    canvas.drawRect(Offset.zero & size, brush..color = white);
+    canvas.drawRect(Offset.zero & size, brush..color = cardSurface);
     brush
       ..color = const Color(0xffd9e0f0)
       ..strokeWidth = 1;
@@ -2204,6 +2523,48 @@ class _LocationExplorerState extends State<_LocationExplorer> {
             source.shelvesAvailable);
   }
 
+  void showCodeGuide() {
+    showDialog<void>(
+      context: context,
+      builder: (c) => AlertDialog(
+        scrollable: true,
+        backgroundColor: lightSilver,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+        title: Text(t('How to read shelf codes', 'Тавиурын кодыг унших')),
+        content: SizedBox(
+          width: 440,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (final address in const [
+                ShelfAddress('C', 1, 1, 1),
+                ShelfAddress('O', 2, 3, 4),
+              ]) ...[
+                Text(address.code, style: txt(17, FontWeight.w700, indigo)),
+                gap(8),
+                _shelfPath(address, t),
+                gap(16),
+              ],
+              Text(
+                t(
+                  'C-1 is Centech section 1. Select it again for each shelf in that section. The warehouse is selected separately. Levels start at 1 at the bottom. Older labels still work.',
+                  'C-1 бол Сэнтехийн 1-р хэсэг. Энэ хэсэгт тавиур нэмэх бүрдээ C-1-ийг дахин сонгож болно. Агуулахыг тусад нь сонгоно. Давхрыг доороос 1 гэж тоолно. Хуучин код хэвээр ашиглагдана.',
+                ),
+                style: txt(14, FontWeight.w500, muted),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(c),
+            child: Text(t('Close', 'Хаах')),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget storageStatus(ConnectedStock? source, int? version) {
     if (!w.connected) {
       return badge(t('Demo · This device', 'Туршилт · Энэ төхөөрөмж'), muted);
@@ -2259,20 +2620,22 @@ class _LocationExplorerState extends State<_LocationExplorer> {
     );
   }
 
-  List<Item> results() =>
-      w.items
-          .where(
-            (i) =>
-                (!shelfOnly ||
-                    selected == null ||
-                    Locations.same(i.shelf, selected!)) &&
-                (query.text.trim().isEmpty || matches(i, query.text)),
-          )
-          .toList()
-        ..sort((a, b) {
-          final cmp = a.name.compareTo(b.name);
-          return cmp != 0 ? cmp : a.shelf.compareTo(b.shelf);
-        });
+  List<Item> results() {
+    final words = _searchWords(query.text);
+    return w.items
+        .where(
+          (i) =>
+              (!shelfOnly ||
+                  selected == null ||
+                  Locations.same(i.shelf, selected!)) &&
+              (words.isEmpty || _matchesWords(i, words)),
+        )
+        .toList()
+      ..sort((a, b) {
+        final cmp = a.name.compareTo(b.name);
+        return cmp != 0 ? cmp : a.shelf.compareTo(b.shelf);
+      });
+  }
 
   void resetFilter() {
     if (rows.hasClients) rows.jumpTo(0);
@@ -2294,18 +2657,21 @@ class _LocationExplorerState extends State<_LocationExplorer> {
     focusedItem = null;
     shelfOnly = false;
     if (query.text.trim().isNotEmpty) {
-      final found = results();
-      if (found.isNotEmpty) {
-        locate(found.first);
+      // A legacy code can also be the prefix of a longer printed address.
+      final exact = sites._registeredShelf(w.branch, query.text);
+      if (exact != null) {
+        warehouse = sites.warehouseFor(w.branch, exact);
+        selected = exact;
+        shelfOnly = true;
       } else {
-        // Empty registered shelves have no inventory rows to match.
-        final exact = w.shelves
-            .where((s) => Locations.same(s, query.text))
-            .firstOrNull;
-        if (exact != null) {
-          warehouse = sites.warehouseFor(w.branch, exact);
-          selected = exact;
-          shelfOnly = true;
+        final found = results();
+        if (found.isNotEmpty) {
+          locate(
+            found.firstWhere(
+              (i) => Locations.same(i.shelf, query.text),
+              orElse: () => found.first,
+            ),
+          );
         }
       }
     }
@@ -2328,7 +2694,23 @@ class _LocationExplorerState extends State<_LocationExplorer> {
       return true;
     }
     final ids = {for (final code in plan.codes) code: source.locationId(code)};
-    if (id.isEmpty || ids.values.contains('')) return false;
+    if (id.isEmpty ||
+        ids.values.contains('') ||
+        ids.keys.any((code) => source.warehouseIdForShelf(code) != id)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              t(
+                'The shelf list changed. Refresh this warehouse before saving the map.',
+                'Тавиурын жагсаалт өөрчлөгдсөн байна. Агуулахаа шинэчлээд зураглалаа хадгална уу.',
+              ),
+            ),
+          ),
+        );
+      }
+      return false;
+    }
     return _saveToServer(
       context,
       w,
@@ -2363,7 +2745,7 @@ class _LocationExplorerState extends State<_LocationExplorer> {
             content: Text(
               t(
                 'Only some shelf levels were saved. Review the refreshed map.',
-                'Зарим багана хадгалагдлаа. Зураглалаа шалгана уу.',
+                'Зарим давхар хадгалагдлаа. Зураглалаа шалгана уу.',
               ),
             ),
           ),
@@ -2377,15 +2759,19 @@ class _LocationExplorerState extends State<_LocationExplorer> {
     if (w.connected && sites.warehouses(w.branch).isEmpty) {
       return addWarehouse();
     }
+    final branch = w.branch;
     final shelf = await _newShelf(
       context,
-      branch: w.branch,
+      w: w,
+      branch: branch,
       warehouse: warehouse,
       warehouses: sites.warehouses(w.branch),
       reserved: w.shelves.map(Locations._key).toSet(),
       t: t,
     );
-    if (!mounted || shelf == null) return;
+    if (!mounted || shelf == null || branch != w.branch || !shelvesReady) {
+      return;
+    }
     if (w.connected) {
       final map = sites.layout(w.branch, w.book, shelf.warehouse);
       final version =
@@ -2534,7 +2920,20 @@ class _LocationExplorerState extends State<_LocationExplorer> {
       final plan = sites.layout(w.branch, w.book, warehouse);
       final filtered = results();
       final quantity = <String, int>{};
+      final states = <String, _ShelfState>{
+        for (final code in all) Locations._key(code): _ShelfState.empty,
+      };
+      final today = DateUtils.dateOnly(DateTime.now());
       for (final item in w.items) {
+        final key = Locations._key(item.shelf);
+        if (item.qty > 0 && states.containsKey(key)) {
+          final next = (item.expiry?.isBefore(today) ?? false)
+              ? _ShelfState.expired
+              : item.expiring(today)
+              ? _ShelfState.near
+              : _ShelfState.stocked;
+          if (next.index > states[key]!.index) states[key] = next;
+        }
         quantity.update(
           Locations._key(item.shelf),
           (v) => v + item.qty,
@@ -2572,11 +2971,7 @@ class _LocationExplorerState extends State<_LocationExplorer> {
         initialValue: warehouse,
         isExpanded: true,
         decoration: InputDecoration(
-          prefixIcon: const Icon(
-            Icons.warehouse_outlined,
-            size: 20,
-            color: indigo,
-          ),
+          prefixIcon: Icon(Icons.warehouse_outlined, size: 20, color: indigo),
           labelText: t('Warehouse', 'Агуулах'),
         ),
         items: [
@@ -2664,7 +3059,7 @@ class _LocationExplorerState extends State<_LocationExplorer> {
             branch: w.branch,
             startWalls: walls,
             plan: plan,
-            title: siteLabel(warehouse),
+            title: warehouse,
             reserved: w.shelves.map(Locations._key).toSet(),
             quantity: quantity,
             initial: selected,
@@ -2881,6 +3276,11 @@ class _LocationExplorerState extends State<_LocationExplorer> {
                         key: ValueKey(warehouse),
                         plan: scene,
                         quantity: quantity,
+                        states:
+                            w.remote?.stockAvailable == false ||
+                                (w.remote?.skippedBalances ?? 0) > 0
+                            ? const {}
+                            : states,
                         selected: selected,
                         onSelect: chooseShelf,
                         t: t,
@@ -2922,6 +3322,11 @@ class _LocationExplorerState extends State<_LocationExplorer> {
                   ],
                 ),
               ),
+              if (ShelfAddress.parse(selected ?? '') case final address?)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+                  child: _shelfPath(address, t),
+                ),
               if (columnRack != null && scene.levelCodes(columnRack).length > 1)
                 SizedBox(
                   height: 48,
@@ -2988,7 +3393,7 @@ class _LocationExplorerState extends State<_LocationExplorer> {
                               final i = page[idx];
                               final active = focusedItem == i.id;
                               return Material(
-                                color: active ? soft : white,
+                                color: active ? soft : cardSurface,
                                 child: InkWell(
                                   key: ValueKey('locate-${i.id}'),
                                   onTap: () {
@@ -3121,9 +3526,49 @@ class _LocationExplorerState extends State<_LocationExplorer> {
             ),
           ],
           gap(10),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: storageStatus(source, version),
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 10,
+            children: [
+              storageStatus(source, version),
+              if (w.remote?.stockAvailable != false &&
+                  (w.remote?.skippedBalances ?? 0) == 0)
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 6,
+                  children: [
+                    for (final state in _ShelfState.values)
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.circle, size: 10, color: state.color),
+                          gap(5),
+                          label(
+                            state.caption(t),
+                            size: 12,
+                            weight: FontWeight.w600,
+                          ),
+                        ],
+                      ),
+                  ],
+                )
+              else
+                label(
+                  t(
+                    'Incomplete stock · colors unavailable',
+                    'Үлдэгдэл дутуу · өнгө харуулахгүй',
+                  ),
+                  color: amber,
+                  lines: 2,
+                ),
+              TextButton.icon(
+                key: const ValueKey('shelf-code-guide'),
+                onPressed: showCodeGuide,
+                icon: const Icon(Icons.help_outline_rounded, size: 17),
+                label: Text(t('Shelf code guide', 'Тавиурын кодын тайлбар')),
+              ),
+            ],
           ),
           gap(12),
           if (compact) ...[

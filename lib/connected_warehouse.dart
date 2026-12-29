@@ -10,12 +10,22 @@ export 'warehouse_api_branches.dart' show ConnectedBranch;
 
 typedef _Row = WarehouseApiRow;
 
+// Only the fixed field lists below are cached. No product, lot or branch
+// values live in this cache.
+final _fieldAliases = <String, List<String>>{};
+String _field(Object? value) {
+  if (value is! String && value is! num) return '';
+  final s = value.toString().trim();
+  return s == 'null' ? '' : s;
+}
+
 String _read(Map? row, String keys) {
-  for (final key in keys.split(' ')) {
-    final value = row?[key];
-    if (value is! String && value is! num) continue;
-    final s = value.toString().trim();
-    if (s.isNotEmpty && s != 'null') return s;
+  if (row == null) return '';
+  if (!keys.contains(' ')) return _field(row[keys]);
+  final aliases = _fieldAliases[keys] ??= keys.split(' ');
+  for (final key in aliases) {
+    final s = _field(row[key]);
+    if (s.isNotEmpty) return s;
   }
   return '';
 }
@@ -24,6 +34,15 @@ Map? _map(Object? raw) => raw is Map ? raw : null;
 Iterable<_Row> _rows(Object? raw) =>
     raw is List ? raw.whereType<_Row>() : const [];
 String _normalized(String s) => s.trim().toLowerCase();
+const _costFields = 'unit_cost unitCost cost';
+const _invoiceFields = 'in_invoice_id inInvoiceId invoice_id';
+const _balanceIdFields = 'stock_id stockId stockID id';
+// GetAvailableStocks stores the price from the original lot in base_unit_price.
+// The POS unit_price and price can include a temporary discount.
+const _netFields =
+    'net_unit_price netUnitPrice base_unit_price baseUnitPrice sale_price salePrice';
+bool _missingCost(_Row row) =>
+    _read(row, _costFields).isEmpty && _read(row, _invoiceFields).isNotEmpty;
 
 /// Resolve branch identity before reading any catalog, balances or references.
 /// Never use directory position or a fallback demo branch.
@@ -125,10 +144,24 @@ class ConnectedWarehouse {
       'size': () => api.refs(scope, 'PRODUCT_SIZE'),
       'unit': () => api.refs(scope, 'PRODUCT_UNIT'),
     };
+    // Older servers omit unit costs. Begin the fallback as soon as stock is
+    // available instead of waiting for the entire directory and catalog.
+    List<_Row>? receiptCosts;
+    Future<List<_Row>> balances() async {
+      final stock = await optional('Stock balances', () => api.stocks(scope));
+      if (stock.any(_missingCost)) {
+        receiptCosts = await optional(
+          'Receipt costs',
+          () => api.stockDetails(scope),
+        );
+      }
+      return stock;
+    }
+
     final response = await Future.wait<Object>([
       optional('Catalog', () => api.products(scope)),
       optional('Variants', () => api.variants(scope)),
-      optional('Stock balances', () => api.stocks(scope)),
+      balances(),
       places(),
       for (final entry in references.entries) optional(entry.key, entry.value),
     ]);
@@ -140,51 +173,22 @@ class ConnectedWarehouse {
         'Каталог, үлдэгдэл ачаалагдсангүй. ${stockError.message(true)}',
       );
     }
-    // The order endpoint exposes sale prices. Only use receipt costs for valuation.
-    final balances = response[2] as List<_Row>;
-    bool missingCost(_Row r) =>
-        _read(r, 'unit_cost unitCost cost').isEmpty &&
-        _read(r, 'in_invoice_id inInvoiceId invoice_id').isNotEmpty;
-    if (balances.any(missingCost)) {
-      final details = await optional(
-        'Receipt costs',
-        () => api.stockDetails(scope),
-      );
-      final costs = {
-        for (final d in details)
-          if (_read(d, 'id stock_id').isNotEmpty &&
-              _read(d, 'branch_id branchId') == scope)
-            _read(d, 'id stock_id'): d,
-      };
-      for (final r in balances.where(missingCost)) {
-        final d = costs[_read(r, 'stock_id stockId stockID id')];
-        if (d != null &&
-            _read(d, 'in_invoice_id inInvoiceId') ==
-                _read(r, 'in_invoice_id inInvoiceId invoice_id')) {
-          r['unit_cost'] = d['unit_cost'];
-          const netKeys = 'net_unit_price netUnitPrice';
-          if (_read(r, netKeys).isEmpty && _read(d, netKeys).isNotEmpty) {
-            r['net_unit_price'] = _read(d, netKeys);
-          }
-        }
-      }
-      if (balances.any(missingCost)) {
-        warnings.add('Зарим лотын өртөг дутуу. Нийт өртөг бүрэн бус байна.');
-      }
-    }
     final input = (
       branch: branch,
       id: branchId,
       warnings: warnings,
       groups: references.keys.toList(),
       response: response,
+      receiptCosts: receiptCosts,
     );
     // Build the large stock/variant indexes away from the UI thread. Only
     // response data crosses the isolate boundary, never the HTTP client.
-    final count = response.whereType<List>().fold<int>(
-      0,
-      (n, rows) => n + rows.length,
-    );
+    // A few lots can still span thousands of shelf placements.
+    final count = [
+      ...response,
+      ...(response[3] as _Row).values,
+      receiptCosts,
+    ].whereType<List>().fold<int>(0, (n, rows) => n + rows.length);
     final result = !kIsWeb && count >= 1500
         ? await compute(_buildCatalog, input, debugLabel: 'Warehouse catalog')
         : _buildCatalog(input);
@@ -202,35 +206,68 @@ ConnectedStock _buildCatalog(
     List<String> warnings,
     List<String> groups,
     List<Object> response,
+    List<_Row>? receiptCosts,
   })
   input,
 ) {
   final response = input.response;
   final result = ConnectedStock._(input.branch, input.id, input.warnings);
+  final balances = response[2] as List<_Row>;
+  if (input.receiptCosts case final details?) {
+    // Keep this join in the catalog worker. A stock ID alone is insufficient
+    // when a server changes the associated receipt or returns mixed branches.
+    final costs = <(String, String), _Row>{};
+    for (final d in details) {
+      if (_read(d, 'branch_id branchId') != input.id) continue;
+      final stock = _read(d, 'id stock_id'), invoice = _read(d, _invoiceFields);
+      if (stock.isNotEmpty && invoice.isNotEmpty) costs[(stock, invoice)] = d;
+    }
+    bool incomplete = false;
+    for (final row in balances.where(_missingCost)) {
+      final detail =
+          costs[(_read(row, _balanceIdFields), _read(row, _invoiceFields))];
+      if (detail != null) {
+        row['unit_cost'] = detail['unit_cost'] ?? detail['unitCost'];
+        final net = _read(detail, 'net_unit_price netUnitPrice');
+        if (_read(row, _netFields).isEmpty && net.isNotEmpty) {
+          row['net_unit_price'] = net;
+        }
+      }
+      if (_read(row, _costFields).isEmpty) incomplete = true;
+    }
+    if (incomplete) {
+      input.warnings.add(
+        'Зарим лотын өртөг дутуу. Нийт өртөг бүрэн бус байна.',
+      );
+    }
+  }
   var index = 4;
   for (final key in input.groups) {
     result._loadGroup(key, response[index++] as List<_Row>);
   }
-  (result._supplements['manufacturer'] ??= []).addAll([
-    for (final p in response[0] as List<_Row>)
-      {
-        'name': _read(
-          p,
-          'supplier_name supplierName manufacturer_name manufacturerName brand',
-        ),
-        'origin': 'product',
-      },
-  ]);
-  result._supplements['unit'] = [
-    for (final v in response[1] as List<_Row>)
-      {'name': _read(v, 'unit_name unitName'), 'origin': 'product'},
-  ];
+  void supplement(String group, List<_Row> rows, String keys) {
+    final list = result._supplements[group] ??= [];
+    final seen = <String>{};
+    for (final row in rows) {
+      final name = _read(row, keys);
+      if (name.isNotEmpty && seen.add(name)) {
+        list.add({'name': name, 'origin': 'product'});
+      }
+    }
+  }
+
+  supplement(
+    'manufacturer',
+    response[0] as List<_Row>,
+    'supplier_name supplierName manufacturer_name manufacturerName brand',
+  );
+  supplement('unit', response[1] as List<_Row>, 'unit_name unitName');
   final locations = response[3] as _Row;
   result._loadPlaces(locations);
   result._loadBook(
     response[0] as List<_Row>,
     response[1] as List<_Row>,
-    response[2] as List<_Row>,
+    balances,
     _rows(locations['rows']),
   );
   return result;
@@ -321,6 +358,14 @@ class ShelfMovement {
 
 class ConnectedStock {
   ConnectedStock._(this.branch, this.branchId, this.warnings);
+  static final _uuid = RegExp(
+    r'^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$',
+  );
+  static final _bilingual = RegExp(
+    r'^MN:\s*(.*?)\s*\n+EN:\s*(.*)$',
+    dotAll: true,
+  );
+  static final _timeSeparator = RegExp('[ T]');
   late final WarehouseApi api;
   final Branch branch;
   final String branchId;
@@ -328,6 +373,8 @@ class ConnectedStock {
   final List<String> warnings;
   late final bool catalogAvailable;
   late final bool stockAvailable;
+  bool hasStockMinimums = false;
+  int skippedBalances = 0;
   late final bool shelvesAvailable;
   late final bool historyAvailable;
   final shelfHistory = <ShelfMovement>[];
@@ -344,6 +391,7 @@ class ConnectedStock {
   final _warehouses = <String, String>{}, _shelves = <String, String>{};
   final _warehouseNames = <String, String>{},
       _shelfNames = <String, String>{},
+      _shelfCodes = <String, String>{},
       _shelfWarehouses = <String, String>{};
   final _products = <String, _Row>{},
       _variants = <String, _Row>{},
@@ -407,8 +455,68 @@ class ConnectedStock {
   String warehouseId(String warehouseName) =>
       _warehouses[_normalized(warehouseName)] ?? '';
   String locationId(String shelf) => _shelves[_normalized(shelf)] ?? '';
+  String locationCode(String id) => _shelfCodes[id] ?? '';
   String warehouseIdForShelf(String shelf) =>
       _shelfWarehouses[_normalized(shelf)] ?? '';
+
+  // Warehouse locations are shared. A second warehouse can use the same
+  // code, so the display suffix can change with the server's sort order.
+  // Resolve the recorded ID first. Never choose a target by label alone.
+  String? countShelfLabel(String id, String warehouse, String recorded) {
+    final current = _shelfNames[id];
+    final owner = _warehouseNames[warehouse];
+    final code = locationCode(id);
+    if (current == null ||
+        owner == null ||
+        code.isEmpty ||
+        locationId(current) != id ||
+        warehouseIdForShelf(current) != warehouse) {
+      return null;
+    }
+    return recorded == code ||
+            recorded == '$code · $owner' ||
+            recorded == '$code · $owner · $id'
+        ? current
+        : null;
+  }
+
+  // The stock book is a branch snapshot. Index its placements on first
+  // use so a large report never scans the full catalog for each move.
+  late final _countPlacements = _indexCountPlacements();
+  ({Set<String> stocks, Map<(String, String), Item?> places})
+  _indexCountPlacements() {
+    final stocks = <String>{};
+    final places = <(String, String), Item?>{};
+    for (final item in book.items) {
+      if (item.branch != branch) continue;
+      final stock = stockId(item);
+      if (stock.isEmpty) continue;
+      stocks.add(stock);
+      // Reject an ambiguous source instead of silently selecting the last.
+      places.update(
+        (stock, locationIdForItem(item)),
+        (_) => null,
+        ifAbsent: () => item,
+      );
+    }
+    return (stocks: stocks, places: places);
+  }
+
+  ({Item? item, bool stocked, bool duplicate, bool occupied}) countPlacement(
+    String stock,
+    String from,
+    String to,
+  ) {
+    final places = _countPlacements.places;
+    final key = (stock, from);
+    return (
+      item: places[key],
+      stocked: _countPlacements.stocks.contains(stock),
+      duplicate: places.containsKey(key) && places[key] == null,
+      occupied: places.containsKey((stock, to)),
+    );
+  }
+
   String productId(Product product) =>
       _products.containsKey(product.id) &&
           !_displayProducts.contains(product.id)
@@ -419,7 +527,7 @@ class ConnectedStock {
       : _variantIds[variant.id] ?? '';
   String stockId(Item item) => _displayVariants.contains(item.spec.id)
       ? ''
-      : _read(_stocks[item.id], 'stock_id stockId stockID id');
+      : _read(_stocks[item.id], _balanceIdFields);
   String warehouseIdForItem(Item item) =>
       _read(_stocks[item.id], 'warehouse_id warehouseId');
 
@@ -465,6 +573,13 @@ class ConnectedStock {
 
   WarehouseApiRow productData(Product product) =>
       Map.of(_products[product.id] ?? {});
+
+  // A scoped variant request can supply the name after the immutable product
+  // was built from a lightweight /product/ref row.
+  String catalogMongolianName(Product product) =>
+      product.mongolianName.isNotEmpty
+      ? product.mongolianName
+      : _read(_products[product.id], 'product_mn_name productMnName');
   WarehouseApiRow variantData(Variant variant) =>
       Map.of(_variants[variant.id] ?? {});
   WarehouseApiRow stockData(Item item) => Map.of(_stocks[item.id] ?? {});
@@ -472,9 +587,9 @@ class ConnectedStock {
   // Received lots can have different selling prices for the same variant.
   // Preserve an explicit zero and fractional MNT. Missing is not a free item.
   num? netSalePrice(Variant variant, [Item? item]) {
-    const keys = 'net_unit_price netUnitPrice sale_price salePrice';
-    final lot = item == null ? '' : _read(_stocks[item.id], keys);
-    final raw = lot.isEmpty ? _read(_variants[variant.id], keys) : lot;
+    final lot = item == null ? '' : _read(_stocks[item.id], _netFields);
+    final raw = lot.isEmpty ? _read(_variants[variant.id], _netFields) : lot;
+    if (raw.isEmpty) return null;
     final value = num.tryParse(raw);
     return value != null && value.isFinite && value >= 0 ? value : null;
   }
@@ -616,6 +731,9 @@ class ConnectedStock {
         continue;
       }
       var code = _read(row, 'code location_code locationCode name');
+      // Display labels may include the warehouse when shelf codes repeat.
+      // Keep the original code to verify the same location on the server.
+      _shelfCodes[id] = code;
       if (code.isEmpty) code = id;
       if (_shelves.containsKey(_normalized(code))) code = '$code · $warehouse';
       if (_shelves.containsKey(_normalized(code))) code = '$code · $id';
@@ -649,6 +767,18 @@ class ConnectedStock {
     if (parent.isEmpty || id.isEmpty || !_products.containsKey(parent)) return;
     final owner = _read(row, 'product_id productId');
     if (owner.isNotEmpty && owner != parent) return;
+    // /product/variant/list also supplies product_mn_name. Keep the product
+    // record authoritative when it already has a name.
+    final localized = _read(row, 'product_mn_name productMnName');
+    if (localized.isNotEmpty) {
+      final product = _products[parent]!;
+      if (_read(
+        product,
+        'mn_name mnName product_mn_name productMnName mongolianName',
+      ).isEmpty) {
+        product['product_mn_name'] = localized;
+      }
+    }
     if (catalog) _listedProducts.add(parent);
     final key = _byPair.putIfAbsent((parent, id), () {
       var name = id;
@@ -695,10 +825,7 @@ class ConnectedStock {
       'name product_name productName title product_display_name mnName mn_name product_mn_name english_name en_name name_en',
     );
     final description = _read(row, 'description');
-    final split = RegExp(
-      r'^MN:\s*(.*?)\s*\n+EN:\s*(.*)$',
-      dotAll: true,
-    ).firstMatch(description);
+    final split = _bilingual.firstMatch(description);
     final en = _read(
       row,
       'descriptionEn description_en en_description englishDescription',
@@ -716,7 +843,7 @@ class ConnectedStock {
       ),
       'mongolianName': _read(
         row,
-        'mn_name mnName product_mn_name mongolianName',
+        'mn_name mnName product_mn_name productMnName mongolianName',
       ),
       'category': _productReference(
         row,
@@ -747,7 +874,9 @@ class ConnectedStock {
   }
 
   int _money(_Row row, String keys) {
-    final val = num.tryParse(_read(row, keys));
+    final amount = _read(row, keys);
+    if (amount.isEmpty) return 0;
+    final val = num.tryParse(amount);
     if (val == null || !val.isFinite || val < 0) return 0;
     if (val != val.round()) {
       _warn('Fractional MNT amounts are rounded for display.');
@@ -875,9 +1004,16 @@ class ConnectedStock {
     Iterable<_Row> placements,
   ) {
     for (final row in products) {
-      final id = _read(row, 'product_id productId id');
-      if (id.isEmpty) continue;
-      _products[id] = {...row, 'id': id};
+      var id = _read(row, 'product_id productId id');
+      if (id.isEmpty) {
+        // The Go /product/ref fallback aliases the product UUID as code.
+        // Never use a normal printed SKU as a writable server ID.
+        id = _read(row, 'code');
+        if (!_uuid.hasMatch(id)) continue;
+        _products[id] = {...row, 'id': id}..remove('code');
+      } else {
+        _products[id] = {...row, 'id': id};
+      }
       for (final variant in catalogVariantRows(row)) {
         _variant(id, variant, catalog: true);
       }
@@ -925,7 +1061,7 @@ class ConnectedStock {
     }
     final counts = <String, int>{};
     for (final row in stocks) {
-      final id = _read(row, 'stock_id stockId stockID id');
+      final id = _read(row, _balanceIdFields);
       counts[id] = (counts[id] ?? 0) + 1;
     }
     final items = <_Row>[];
@@ -936,7 +1072,7 @@ class ConnectedStock {
         unsupported++;
         continue;
       }
-      final sid = _read(row, 'stock_id stockId stockID id');
+      final sid = _read(row, _balanceIdFields);
       final nestedProduct = _map(row['product']);
       var nested = _map(
         row['variant'] ?? row['product_variant'] ?? row['productVariant'],
@@ -983,15 +1119,19 @@ class ConnectedStock {
         }
       }
       final productFields = {
-        if (productOwner.isEmpty || productOwner == product)
-          ...Map<String, dynamic>.from(nestedProduct ?? {}),
+        if (nestedProduct != null &&
+            (productOwner.isEmpty || productOwner == product))
+          ...Map<String, dynamic>.from(nestedProduct),
         'id': product,
         'product_name': _read(
           row,
           'product_name productName product_display_name product name',
         ),
         'product_code': _read(row, 'product_code productCode'),
-        'product_mn_name': _read(row, 'product_mn_name mnName mn_name'),
+        'product_mn_name': _read(
+          row,
+          'product_mn_name productMnName mnName mn_name',
+        ),
         'supplier_name': _read(
           row,
           'supplier_name supplierName manufacturer_name manufacturerName partner_name brand',
@@ -1002,9 +1142,9 @@ class ConnectedStock {
       };
       final meta = _products.putIfAbsent(product, () => {'id': product});
       for (final entry in productFields.entries) {
-        if (_read(meta, entry.key).isEmpty &&
-            entry.value != null &&
-            entry.value != '') {
+        if (entry.value != null &&
+            entry.value != '' &&
+            _field(meta[entry.key]).isEmpty) {
           meta[entry.key] = entry.value;
         }
       }
@@ -1046,36 +1186,46 @@ class ConnectedStock {
         }
       }
       final warehouse = _read(row, 'warehouse_id warehouseId');
+      final minimum = _read(
+        row,
+        'quantity_minimum quantityMinimum minimum min_quantity minimum_quantity',
+      );
+      final minText = minimum.isEmpty
+          ? _read(_products[product], 'quantity_minimum quantityMinimum')
+          : minimum;
+      final suppliedMinimum = minText.isEmpty ? null : int.tryParse(minText);
+      if (suppliedMinimum != null) hasStockMinimums = true;
+      final minQuantity = suppliedMinimum ?? 0;
+      final cost = _money(row, _costFields);
       void add(int amount, _Row? place) {
         final location = _read(place ?? row, 'location_id locationId');
         var shelf =
             _shelfNames[location] ??
             _read(place ?? row, 'location_code locationCode shelf shelf_code');
+        final shelfOwner = warehouseIdForShelf(shelf);
         if (warehouse.isNotEmpty &&
-            warehouseIdForShelf(shelf).isNotEmpty &&
-            warehouseIdForShelf(shelf) != warehouse) {
+            shelfOwner.isNotEmpty &&
+            shelfOwner != warehouse) {
           shelf = '';
         }
-        final merged = <String, dynamic>{...row, ...?place};
+        final merged = <String, dynamic>{
+          ...row,
+          ...?place,
+          if (sid.isNotEmpty) 'stock_id': sid,
+          'quantity': amount,
+        };
         final rawDate = _read(
           merged,
           'expiration_date expirationDate expiry_date expiryDate expire_date expireDate expiry end_date',
         );
         final date = rawDate.isEmpty || rawDate.startsWith('0001-01-01')
             ? null
-            : DateTime.tryParse(rawDate.split(RegExp('[ T]')).first);
+            : DateTime.tryParse(rawDate.split(_timeSeparator).first);
         if (rawDate.isNotEmpty &&
             !rawDate.startsWith('0001-01-01') &&
             date == null) {
           _warn('Some stock expiry dates could not be read.');
         }
-        final minimum = _read(
-          row,
-          'quantity_minimum quantityMinimum minimum min_quantity minimum_quantity',
-        );
-        final minText = minimum.isEmpty
-            ? _read(_products[product], 'quantity_minimum quantityMinimum')
-            : minimum;
         String id = sid;
         if (id.isEmpty || _stocks.containsKey(id)) {
           id = '$sid/$warehouse/$location/${items.length}';
@@ -1083,11 +1233,7 @@ class ConnectedStock {
         while (_stocks.containsKey(id)) {
           id = '@$id';
         }
-        _stocks[id] = {
-          ...merged,
-          if (sid.isNotEmpty) 'stock_id': sid,
-          'quantity': amount,
-        };
+        _stocks[id] = merged;
         items.add({
           'id': id,
           'branch': branch.name,
@@ -1098,9 +1244,9 @@ class ConnectedStock {
             'batch_number batchNumber lot_number lotNumber lot_no lot',
           ),
           'shelf': shelf,
-          'price': _money(row, 'unit_cost unitCost cost'),
-          'expiry': date?.toIso8601String(),
-          'minimum': int.tryParse(minText) ?? 0,
+          'price': cost,
+          'expiry': date,
+          'minimum': minQuantity,
         });
       }
 
@@ -1111,7 +1257,7 @@ class ConnectedStock {
         add(qty, null);
         continue;
       }
-      final allocations = <_Row>[];
+      final allocations = <(_Row, int)>[];
       var allocated = 0;
       for (final part in parts) {
         final owner = _read(part, 'warehouse_id warehouseId');
@@ -1126,7 +1272,7 @@ class ConnectedStock {
             n <= 0) {
           continue;
         }
-        allocations.add(part);
+        allocations.add((part, n));
         allocated += n;
       }
       if (allocated > qty) {
@@ -1136,11 +1282,12 @@ class ConnectedStock {
         add(qty, null);
         continue;
       }
-      for (final part in allocations) {
-        add(_quantity(part, shelf: true)!, part);
+      for (final (part, n) in allocations) {
+        add(n, part);
       }
       if (allocated < qty || allocations.isEmpty) add(qty - allocated, null);
     }
+    skippedBalances = unsupported;
     if (unsupported > 0) {
       warnings.add(
         '$unsupported balances with fractional or missing quantities were excluded. This view supports whole units.',

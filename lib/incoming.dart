@@ -192,7 +192,7 @@ class _IncomingPageState extends State<_IncomingPage> {
                 IconButton(
                   tooltip: t('Cancel incoming invoice', 'Ирэх падаан цуцлах'),
                   onPressed: () => remove(invoice),
-                  icon: const Icon(
+                  icon: Icon(
                     Icons.delete_outline_rounded,
                     color: muted,
                     size: 20,

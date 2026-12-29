@@ -81,7 +81,7 @@ class _SignInState extends State<_SignIn> {
     }
   }
 
-  Widget mark() => Row(
+  Widget mark({bool dark = false}) => Row(
     mainAxisSize: MainAxisSize.min,
     children: [
       const CustomPaint(size: Size.square(43), painter: _Mark()),
@@ -90,10 +90,19 @@ class _SignInState extends State<_SignIn> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            label('Oyudent', size: 22, weight: FontWeight.w900),
+            label(
+              'Oyudent',
+              size: 22,
+              weight: FontWeight.w900,
+              color: dark ? white : ink,
+            ),
             Text(
               'WAREHOUSE    v$demoVersion',
-              style: txt(10, FontWeight.w700, muted).copyWith(letterSpacing: 1),
+              style: txt(
+                10,
+                FontWeight.w700,
+                dark ? onNavyMuted : muted,
+              ).copyWith(letterSpacing: 1),
             ),
           ],
         ),
@@ -212,17 +221,23 @@ class _SignInState extends State<_SignIn> {
           ],
         ),
         gap(16),
-        OutlinedButton.icon(
-          key: const ValueKey('login-ai'),
-          icon: const Icon(Icons.auto_awesome_rounded, size: 18, color: indigo),
-          label: Text(t('Open local AI', 'Дотоод AI нээх')),
-          onPressed: busy ? null : () => w.enter(ai: true),
-        ),
+        _LocalAIAction(w, login: true, disabled: busy || checking),
         gap(6),
-        TextButton(
-          key: const ValueKey('login-local'),
-          onPressed: busy ? null : () => w.enter(),
-          child: Text(t('Continue with demo', 'Туршилтын горимоор орох')),
+        Wrap(
+          alignment: WrapAlignment.spaceEvenly,
+          children: [
+            TextButton.icon(
+              key: const ValueKey('login-ai'),
+              icon: const Icon(Icons.auto_awesome_rounded, size: 16),
+              label: Text(t('Product assistant', 'Барааны туслах')),
+              onPressed: busy ? null : () => w.enter(ai: true),
+            ),
+            TextButton(
+              key: const ValueKey('login-local'),
+              onPressed: busy ? null : () => w.enter(),
+              child: Text(t('Continue with demo', 'Туршилтын горимоор орох')),
+            ),
+          ],
         ),
       ],
     ),
@@ -265,12 +280,12 @@ class _SignInState extends State<_SignIn> {
                         Container(
                           clipBehavior: Clip.antiAlias,
                           decoration: BoxDecoration(
-                            color: white,
+                            color: cardSurface,
                             borderRadius: radius(24),
-                            border: Border.all(color: line),
+                            border: Border.all(color: panelEdge),
                             boxShadow: const [
                               BoxShadow(
-                                color: Color(0x0B202957),
+                                color: Color(0x1621344d),
                                 offset: Offset(0, 12),
                                 blurRadius: 36,
                               ),
@@ -288,8 +303,9 @@ class _SignInState extends State<_SignIn> {
                                           decoration: const BoxDecoration(
                                             gradient: LinearGradient(
                                               colors: [
-                                                Color(0xffeff5ff),
-                                                Color(0xffd9eeef),
+                                                navy,
+                                                Color(0xff163561),
+                                                Color(0xff224e96),
                                               ],
                                               begin: Alignment.topLeft,
                                               end: Alignment.bottomRight,
@@ -301,28 +317,42 @@ class _SignInState extends State<_SignIn> {
                                               crossAxisAlignment:
                                                   CrossAxisAlignment.start,
                                               children: [
-                                                mark(),
+                                                mark(dark: true),
                                                 gap(38),
                                                 Text(
                                                   t('Warehouse', 'Агуулах'),
                                                   style: txt(
-                                                    34,
+                                                    40,
                                                     FontWeight.w900,
-                                                    ink,
+                                                    white,
                                                   ),
                                                 ),
-                                                gap(6),
-                                                Text(
-                                                  'Oyudent   /   Centech',
-                                                  style: txt(
-                                                    16,
-                                                    FontWeight.w600,
-                                                    indigo,
-                                                  ),
+                                                gap(14),
+                                                Row(
+                                                  children: [
+                                                    branchMark(Branch.oyudent),
+                                                    gap(7),
+                                                    label(
+                                                      'Oyudent',
+                                                      color: onNavy,
+                                                      weight: FontWeight.w600,
+                                                    ),
+                                                    gap(20),
+                                                    branchMark(Branch.centech),
+                                                    gap(7),
+                                                    label(
+                                                      'Centech',
+                                                      color: onNavy,
+                                                      weight: FontWeight.w600,
+                                                    ),
+                                                  ],
                                                 ),
                                                 gap(16),
                                                 const Expanded(
-                                                  child: WarehouseArt(),
+                                                  child: CustomPaint(
+                                                    painter: _LoginGrid(),
+                                                    child: WarehouseArt(),
+                                                  ),
                                                 ),
                                               ],
                                             ),
@@ -337,8 +367,8 @@ class _SignInState extends State<_SignIn> {
                         gap(14),
                         Text(
                           t(
-                            'Inventory changes stay on this device.',
-                            'Барааны үлдэгдлийн өөрчлөлт зөвхөн энэ төхөөрөмжид хадгалагдана.',
+                            'Demo changes stay on this device. Sign in to work with live stock.',
+                            'Туршилтын өөрчлөлт зөвхөн энэ төхөөрөмжид хадгалагдана. Бодит үлдэгдэлтэй ажиллахын тулд нэвтэрнэ үү.',
                           ),
                           textAlign: TextAlign.center,
                           style: txt(12, FontWeight.w400, muted),
@@ -354,4 +384,27 @@ class _SignInState extends State<_SignIn> {
       ),
     ),
   );
+}
+
+class _LoginGrid extends CustomPainter {
+  const _LoginGrid();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bounds = Offset.zero & size;
+    final grid = Paint()
+      ..shader = const RadialGradient(
+        colors: [Color(0x4784baff), Color(0x0084baff)],
+        radius: .74,
+      ).createShader(bounds)
+      ..strokeWidth = 1;
+    final rise = size.width * .33;
+    for (double y = -rise; y < size.height; y += 22) {
+      canvas.drawLine(Offset(0, y), Offset(size.width, y + rise), grid);
+      canvas.drawLine(Offset(size.width, y), Offset(0, y + rise), grid);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_LoginGrid oldDelegate) => false;
 }

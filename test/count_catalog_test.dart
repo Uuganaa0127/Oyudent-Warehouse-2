@@ -201,7 +201,7 @@ void main() {
       await tester.enterText(_key('count-search'), 'not-yet-loaded');
       await tester.pumpAndSettle();
       expect(
-        find.textContaining('Some barcodes load by product.'),
+        find.textContaining('Some lot numbers load by product.'),
         findsOneWidget,
       );
       expect(requested, ['730']);

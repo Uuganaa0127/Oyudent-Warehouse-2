@@ -88,7 +88,7 @@ class _PhotoState extends State<_Photo> {
 
   @override
   Widget build(BuildContext context) {
-    const fallback = Icon(Icons.broken_image_outlined, color: muted);
+    final fallback = Icon(Icons.broken_image_outlined, color: muted);
     return Container(
       width: widget.size,
       height: widget.size,
@@ -286,7 +286,7 @@ class _PhotoStateEditor extends State<_Photos> {
                           : Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                const Icon(
+                                Icon(
                                   Icons.add_photo_alternate_outlined,
                                   size: 21,
                                   color: indigo,

@@ -11,6 +11,8 @@ enum _Page {
   references,
   count,
   incoming,
+  scan,
+  planning,
 }
 
 const _navigationIcons = {
@@ -24,9 +26,20 @@ const _navigationIcons = {
   _Page.history: Icons.history_rounded,
   _Page.references: Icons.tune_rounded,
   _Page.count: Icons.fact_check_outlined,
+  _Page.scan: Icons.qr_code_scanner_rounded,
+  _Page.planning: Icons.insights_rounded,
 };
 
-enum _Filter { all, low, expiry, attention }
+enum _Filter {
+  all,
+  available,
+  low,
+  empty,
+  expiry,
+  expired,
+  attention,
+  incomplete,
+}
 
 class _Home extends StatefulWidget {
   const _Home(this.model);
@@ -64,7 +77,19 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
   final scroll = ScrollController();
   final scaffold = GlobalKey<ScaffoldState>();
   _Page section = _Page.overview;
+  bool dispatchOnly = false, negativeOnly = false;
   _Filter filter = _Filter.all;
+  // The current Go stock feed does not include minimums. A view-only
+  // threshold stays in this signed-in home, keyed by the actual site ID.
+  final _alertLimits = <String, int>{};
+  int? get alertLimit {
+    final source = w.remote;
+    if (source == null || !source.stockAvailable || source.hasStockMinimums) {
+      return null;
+    }
+    return _alertLimits[source.branchId] ?? 0;
+  }
+
   String query = '', category = '', catalogBrand = '';
   String? openProduct, countTarget, countVariant;
   void countStock([String? id]) {
@@ -108,6 +133,8 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
     }
     setState(() {
       section = page;
+      dispatchOnly = false;
+      negativeOnly = false;
       countTarget = target;
       countVariant = variantId;
       openProduct = null;
@@ -134,6 +161,8 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
     _Page.locations => t('Warehouses', 'Агуулах'),
     _Page.products => t('All products', 'Бүх бараа'),
     _Page.count => w.action(ActionType.count),
+    _Page.scan => t('Shelf scan', 'Тавиур уншуулах'),
+    _Page.planning => t('Stock forecast', 'Нөөцийн тооцоо'),
     _Page.references => t('Reference data', 'Туслах утга'),
   };
   void tell(String text) {
@@ -178,6 +207,7 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
       w.refs = References();
       w.learning.stop();
       w.learning = MatchLearning();
+      w._deviceAiDefault = null;
       w.localAI = false;
       w.readerModel = 'auto';
       w.productAI = false;
@@ -195,12 +225,51 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
     }
   }
 
-  Widget sidebar() {
-    Widget heading(String text) => Padding(
-      padding: const EdgeInsets.fromLTRB(14, 21, 0, 10),
-      child: Text(
-        text.toUpperCase(),
-        style: txt(10.5, FontWeight.w700, muted).copyWith(letterSpacing: 1.25),
+  bool _collapsed = false;
+
+  Widget sidebar({bool rail = false}) {
+    final dispatch = w.invoices
+        .transfers(w.branch)
+        .where((d) => _TransferStage.of(d)?.awaitingDispatch == true)
+        .length;
+    final deliveries = w.incomingPending.length;
+    final compact = MediaQuery.sizeOf(context).height < 990;
+    const divider = Color(0xff304562);
+    final account = w.session?.displayName ?? t('Demo mode', 'Туршилтын горим');
+    final sessionAction = w.connected
+        ? t('Sign out', 'Гарах')
+        : t('Sign in', 'Нэвтрэх');
+    final refresh = t('Refresh', 'Шинэчлэх');
+    final issue = w.onlineError.isNotEmpty || w.invoiceError.isNotEmpty;
+    void changeAccount() {
+      if (scaffold.currentState?.isDrawerOpen ?? false) {
+        scaffold.currentState!.closeDrawer();
+      }
+      w.signOut();
+    }
+
+    Widget heading(String title) => Padding(
+      padding: EdgeInsets.fromLTRB(
+        rail ? 6 : 13,
+        compact ? 12 : 21,
+        6,
+        compact ? 8 : 10,
+      ),
+      child: Row(
+        children: [
+          if (!rail) ...[
+            Text(
+              title.toUpperCase(),
+              style: txt(
+                10.5,
+                FontWeight.w700,
+                onNavyMuted,
+              ).copyWith(letterSpacing: 1.35),
+            ),
+            gap(12),
+          ],
+          const Expanded(child: Divider(color: divider, height: 1)),
+        ],
       ),
     );
     Widget nav(
@@ -208,64 +277,127 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
       String name,
       VoidCallback tap, {
       bool active = false,
-    }) => Padding(
-      padding: const EdgeInsets.only(bottom: 5),
-      child: Material(
-        color: active ? soft : Colors.transparent,
-        borderRadius: radius(10),
-        child: InkWell(
-          onTap: tap,
+      int count = 0,
+    }) {
+      final link = Semantics(
+        selected: active,
+        button: true,
+        child: Material(
+          color: active ? const Color(0xff2d62eb) : Colors.transparent,
           borderRadius: radius(10),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-            child: Row(
-              children: [
-                Icon(icon, color: active ? indigo : muted, size: 21),
-                gap(12),
-                Expanded(
-                  child: label(
-                    name,
-                    weight: active ? FontWeight.w700 : FontWeight.w500,
-                    color: active ? indigo : const Color(0xff45546e),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-    return Container(
-      decoration: const BoxDecoration(
-        color: white,
-        border: Border(right: BorderSide(color: line)),
-      ),
-      child: SafeArea(
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(23, 24, 8, 12),
+          child: InkWell(
+            hoverColor: const Color(0x16ffffff),
+            focusColor: const Color(0x33ffffff),
+            onTap: tap,
+            borderRadius: radius(10),
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: rail ? 0 : 13,
+                vertical: compact ? 7 : 10,
+              ),
               child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  const CustomPaint(size: Size.square(39), painter: _Mark()),
-                  gap(11),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      label('Oyudent', weight: FontWeight.w900, size: 21),
-                      Text(
-                        'WAREHOUSE   v$demoVersion',
-                        style: txt(
-                          10,
-                          FontWeight.w700,
-                          muted,
-                        ).copyWith(letterSpacing: .85),
+                  if (count > 0 && rail)
+                    Badge.count(
+                      count: count,
+                      child: Icon(
+                        icon,
+                        color: active ? white : onNavyMuted,
+                        size: 21,
                       ),
-                    ],
-                  ),
+                    )
+                  else
+                    Icon(icon, color: active ? white : onNavyMuted, size: 21),
+                  if (!rail) ...[
+                    gap(12),
+                    Expanded(
+                      child: label(
+                        name,
+                        lines: 2,
+                        weight: active ? FontWeight.w700 : FontWeight.w500,
+                        color: active ? white : onNavy,
+                      ),
+                    ),
+                    if (count > 0)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xff385373),
+                          borderRadius: radius(7),
+                        ),
+                        child: label(
+                          count > 99 ? '99+' : '$count',
+                          size: 11.5,
+                          color: white,
+                          weight: FontWeight.w700,
+                        ),
+                      ),
+                  ],
                 ],
               ),
             ),
+          ),
+        ),
+      );
+      return Padding(
+        padding: EdgeInsets.only(bottom: compact ? 3 : 5),
+        child: rail ? Tooltip(message: name, child: link) : link,
+      );
+    }
+
+    return ColoredBox(
+      color: navy,
+      child: SafeArea(
+        child: Column(
+          children: [
+            SizedBox(
+              height: compact ? 68 : 76,
+              child: Padding(
+                padding: EdgeInsets.only(
+                  left: rail ? 0 : 22,
+                  right: rail ? 0 : 8,
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const CustomPaint(size: Size.square(38), painter: _Mark()),
+                    if (!rail) ...[
+                      gap(11),
+                      Expanded(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              label(
+                                'Oyudent',
+                                weight: FontWeight.w900,
+                                size: 21,
+                                color: white,
+                              ),
+                              Text(
+                                'WAREHOUSE   v$demoVersion',
+                                style: txt(
+                                  10,
+                                  FontWeight.w700,
+                                  onNavyMuted,
+                                ).copyWith(letterSpacing: .85),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            const Divider(color: divider, height: 1),
             Expanded(
               child: ListView(
                 primary: false,
@@ -277,6 +409,8 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
                     _Page.inventory,
                     _Page.products,
                     _Page.locations,
+                    _Page.scan,
+                    _Page.planning,
                   ])
                     nav(
                       _navigationIcons[p]!,
@@ -291,6 +425,17 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
                     t('Add with AI', 'AI-аар бараа нэмэх'),
                     addWithAI,
                   ),
+                  if (windowsReader)
+                    nav(
+                      Icons.memory_rounded,
+                      t('Local AI settings', 'Дотоод AI тохиргоо'),
+                      () {
+                        if (scaffold.currentState?.isDrawerOpen ?? false) {
+                          scaffold.currentState!.closeDrawer();
+                        }
+                        showLocalAI(context, w);
+                      },
+                    ),
                   heading(t('Operations', 'Үйлдэл')),
                   for (final p in [
                     _Page.incoming,
@@ -302,6 +447,11 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
                       pageTitle(p),
                       () => go(p),
                       active: section == p,
+                      count: p == _Page.incoming
+                          ? deliveries
+                          : p == _Page.transfers
+                          ? dispatch
+                          : 0,
                     ),
                   for (final p in [
                     _Page.count,
@@ -313,90 +463,138 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
                       pageTitle(p),
                       () => go(p),
                       active: section == p,
+                      count: p == _Page.count ? w.syncChecks.length : 0,
+                    ),
+                  if (MediaQuery.sizeOf(context).width < 490)
+                    nav(
+                      w.dark
+                          ? Icons.light_mode_outlined
+                          : Icons.dark_mode_outlined,
+                      w.dark
+                          ? t('Silver mode', 'Цайвар горим')
+                          : t('Dark mode', 'Бараан горим'),
+                      () {
+                        w.dark = !w.dark;
+                        w.commit();
+                      },
                     ),
                 ],
               ),
             ),
             Container(
-              margin: const EdgeInsets.all(16),
-              padding: const EdgeInsets.fromLTRB(13, 14, 13, 4),
-              decoration: BoxDecoration(color: paper, borderRadius: radius(12)),
+              margin: EdgeInsets.all(rail ? 8 : 12),
+              padding: EdgeInsets.fromLTRB(
+                rail ? 0 : 12,
+                rail ? 4 : 12,
+                rail ? 0 : 10,
+                3,
+              ),
+              decoration: BoxDecoration(
+                color: const Color(0xff1b304e),
+                border: Border.all(color: divider),
+                borderRadius: radius(12),
+              ),
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
-                    children: [
-                      const Icon(
-                        Icons.circle,
-                        size: 9,
-                        color: Color(0xff18ad90),
-                      ),
-                      gap(8),
-                      Expanded(
-                        child: label(
-                          w.session?.displayName ??
-                              t('Demo mode', 'Туршилтын горим'),
-                          weight: FontWeight.w700,
-                          size: 13,
+                  if (!rail)
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.circle,
+                          size: 9,
+                          color: !w.connected
+                              ? onNavyMuted
+                              : issue
+                              ? const Color(0xffffb454)
+                              : const Color(0xff43dab6),
                         ),
-                      ),
-                    ],
-                  ),
-                  if (w.session != null)
-                    TextButton.icon(
-                      key: const ValueKey('refresh-warehouse'),
-                      onPressed: w.onlineBusy ? null : () => w.refreshOnline(),
-                      icon: const Icon(Icons.refresh_rounded, size: 17),
-                      label: Text(t('Refresh', 'Шинэчлэх')),
+                        gap(9),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              label(
+                                account,
+                                weight: FontWeight.w700,
+                                size: 13.5,
+                                color: white,
+                              ),
+                              gap(2),
+                              label(
+                                !w.connected
+                                    ? t(
+                                        'Local data only',
+                                        'Зөвхөн энэ төхөөрөмжид',
+                                      )
+                                    : issue
+                                    ? t('Check connection', 'Холболт шалгах')
+                                    : t('Online · MNT', 'Онлайн · MNT'),
+                                size: 12,
+                                color: onNavyMuted,
+                                lines: 2,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
-                  gap(6),
-                  label(
-                    w.session != null
-                        ? t('Online · MNT', 'Онлайн · MNT')
-                        : t('Local data only', 'Зөвхөн энэ төхөөрөмжид'),
-                    size: 12,
-                    color: muted,
-                    lines: 2,
-                  ),
-                  Row(
+                  Flex(
+                    direction: rail ? Axis.vertical : Axis.horizontal,
+                    mainAxisSize: rail ? MainAxisSize.min : MainAxisSize.max,
                     children: [
-                      Expanded(
-                        child: Align(
-                          alignment: Alignment.centerLeft,
-                          child: TextButton.icon(
-                            key: const ValueKey('account-action'),
-                            style: TextButton.styleFrom(
-                              padding: EdgeInsets.zero,
-                            ),
-                            onPressed: () {
-                              if (scaffold.currentState?.isDrawerOpen ??
-                                  false) {
-                                scaffold.currentState!.closeDrawer();
-                              }
-                              w.signOut();
-                            },
-                            icon: Icon(
-                              w.session == null
-                                  ? Icons.login_rounded
-                                  : Icons.logout_rounded,
-                              size: 18,
-                            ),
-                            label: Text(
-                              w.session == null
-                                  ? t('Sign in', 'Нэвтрэх')
-                                  : t('Sign out', 'Гарах'),
+                      if (rail)
+                        IconButton(
+                          key: const ValueKey('account-action'),
+                          tooltip: '$account · $sessionAction',
+                          onPressed: changeAccount,
+                          icon: Icon(
+                            w.connected
+                                ? Icons.logout_rounded
+                                : Icons.login_rounded,
+                            color: onNavy,
+                            size: 19,
+                          ),
+                        )
+                      else
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: TextButton.icon(
+                              key: const ValueKey('account-action'),
+                              style: TextButton.styleFrom(
+                                padding: EdgeInsets.zero,
+                                foregroundColor: onNavy,
+                              ),
+                              onPressed: changeAccount,
+                              icon: Icon(
+                                w.connected
+                                    ? Icons.logout_rounded
+                                    : Icons.login_rounded,
+                                size: 18,
+                              ),
+                              label: Text(sessionAction),
                             ),
                           ),
                         ),
-                      ),
-                      if (!w.connected)
+                      if (w.connected)
+                        IconButton(
+                          key: const ValueKey('refresh-warehouse'),
+                          tooltip: refresh,
+                          onPressed: w.onlineBusy || w.sending
+                              ? null
+                              : () => w.refreshOnline(),
+                          icon: const Icon(Icons.refresh_rounded, size: 20),
+                          color: onNavy,
+                          disabledColor: onNavyMuted,
+                        )
+                      else
                         IconButton(
                           tooltip: t('Reset demo', 'Дахин эхлэх'),
                           onPressed: reset,
                           icon: const Icon(
                             Icons.restart_alt_rounded,
-                            size: 18,
-                            color: muted,
+                            size: 20,
+                            color: onNavy,
                           ),
                         ),
                     ],
@@ -466,16 +664,16 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
                   padding: const EdgeInsets.symmetric(horizontal: 6),
                   decoration: BoxDecoration(
                     border: Border.all(color: line),
-                    color: white,
+                    color: cardSurface,
                     borderRadius: radius(5),
                   ),
                   child: Text('Ctrl K', style: txt(11, FontWeight.w500, muted)),
                 ),
               ),
-        fillColor: paper,
+        fillColor: lightSilver,
         contentPadding: const EdgeInsets.symmetric(vertical: 11),
         enabledBorder: OutlineInputBorder(
-          borderSide: const BorderSide(color: line),
+          borderSide: BorderSide(color: line),
           borderRadius: radius(10),
         ),
       ),
@@ -509,17 +707,13 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
         go(section);
       },
       itemBuilder: (_) => [
-        for (final (id, _, name) in options)
+        for (final (id, branch, name) in options)
           PopupMenuItem(
             key: ValueKey('switch-branch-$id'),
             value: id,
             child: Row(
               children: [
-                Icon(
-                  Icons.warehouse_outlined,
-                  color: id == selectedId ? accent : muted,
-                  size: 19,
-                ),
+                branchMark(branch),
                 gap(10),
                 Expanded(child: Text(name, style: txt(13, FontWeight.w600))),
                 if (id == selectedId) ...[
@@ -537,7 +731,7 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
               ? math.min(184, MediaQuery.sizeOf(context).width * .47)
               : 234,
         ),
-        padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 12),
+        padding: EdgeInsets.symmetric(horizontal: compact ? 6 : 9),
         decoration: BoxDecoration(
           color: accent.withValues(alpha: .07),
           border: Border.all(color: accent.withValues(alpha: .24)),
@@ -546,7 +740,10 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.warehouse_outlined, size: 19, color: accent),
+            if (selectedId == null)
+              Icon(Icons.warehouse_outlined, size: 19, color: accent)
+            else
+              branchMark(w.branch),
             gap(7),
             Flexible(
               child: label(
@@ -567,14 +764,15 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
 
   Widget header(bool mobile, double width) {
     final tiny = width < 385;
+    final limit = alertLimit;
     return DecoratedBox(
-      decoration: const BoxDecoration(
-        color: white,
-        border: Border(bottom: BorderSide(color: line)),
+      decoration: BoxDecoration(
+        color: cardSurface,
+        border: Border(bottom: BorderSide(color: panelEdge)),
       ),
       child: Padding(
         padding: EdgeInsets.symmetric(
-          horizontal: mobile ? 12 : 28,
+          horizontal: mobile ? 12 : 20,
           vertical: mobile ? 8 : 14,
         ),
         child: Row(
@@ -584,32 +782,50 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
                 onPressed: () => scaffold.currentState!.openDrawer(),
                 icon: const Icon(Icons.menu_rounded),
                 tooltip: t('Menu', 'Цэс'),
+              )
+            else ...[
+              IconButton(
+                key: const ValueKey('toggle-navigation'),
+                tooltip: _collapsed
+                    ? t('Expand menu', 'Цэс дэлгэх')
+                    : t('Collapse menu', 'Цэс хураах'),
+                onPressed: () => setState(() => _collapsed = !_collapsed),
+                icon: Icon(
+                  _collapsed
+                      ? Icons.menu_open_rounded
+                      : Icons.view_sidebar_outlined,
+                  color: muted,
+                  size: 23,
+                ),
               ),
+              gap(12),
+            ],
             if (!mobile)
               Expanded(
                 child: Align(
                   alignment: Alignment.centerLeft,
                   child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 420),
+                    constraints: const BoxConstraints(maxWidth: 490),
                     child: searchBar(width < 1050),
                   ),
                 ),
               ),
             if (!mobile) const SizedBox(width: 20),
             if (mobile) const Spacer(),
+            if (!mobile || width >= 490) themeButton(),
             if (!tiny)
               IconButton(
                 tooltip: t('Stock alerts', 'Анхаарах бараа'),
                 onPressed: () => go(_Page.inventory, _Filter.attention),
                 icon: Stack(
                   children: [
-                    const Icon(
+                    Icon(
                       Icons.notifications_none_rounded,
                       size: 24,
                       color: ink,
                     ),
                     if (w.book.items.any(
-                      (item) => item.branch == w.branch && flagged(item),
+                      (item) => item.branch == w.branch && flagged(item, limit),
                     ))
                       Positioned(
                         top: 1,
@@ -641,7 +857,7 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(Icons.language, size: 18, color: muted),
+                  Icon(Icons.language, size: 18, color: muted),
                   gap(5),
                   Text(w.mn ? 'MN' : 'EN'),
                 ],
@@ -658,6 +874,22 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
       ),
     );
   }
+
+  Widget themeButton() => IconButton(
+    key: const ValueKey('theme-toggle'),
+    tooltip: w.dark
+        ? t('Silver mode', 'Цайвар горим')
+        : t('Dark mode', 'Бараан горим'),
+    onPressed: () {
+      w.dark = !w.dark;
+      w.commit();
+    },
+    icon: Icon(
+      w.dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
+      color: muted,
+      size: 21,
+    ),
+  );
 
   // Build visible rows only. A catalog may contain tens of thousands of
   // entries. Keep the filters and mobile search in the same scroll view.
@@ -702,7 +934,11 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final screen = MediaQuery.sizeOf(context).width;
     final mobile = screen < 930;
-    final sideWidth = screen < 1150 ? 204.0 : 220.0;
+    final sideWidth = _collapsed
+        ? 76.0
+        : screen < 1150
+        ? 204.0
+        : 228.0;
     final width = screen - (mobile ? 0 : sideWidth);
     final pad = width < 630
         ? 14.0
@@ -720,7 +956,15 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
           key: ValueKey((w.branch, w.branchIds[w.branch])),
         ),
         _Page.receipts || _Page.transfers => _InvoicesPage(
-          key: ValueKey((section, w.branch, w.branchIds[w.branch])),
+          key: ValueKey((
+            section,
+            w.branch,
+            w.branchIds[w.branch],
+            dispatchOnly,
+            negativeOnly,
+          )),
+          initialPendingOnly: dispatchOnly,
+          initialNegative: negativeOnly,
           w: w,
           transfer: section == _Page.transfers,
           openIncoming: () => go(_Page.incoming),
@@ -731,6 +975,19 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
         ),
         _Page.products => allProducts(inside),
         _Page.locations => locationsPage(),
+        _Page.scan => ShelfScanPage(
+          key: ValueKey((w.branch, w.branchIds[w.branch])),
+          w: w,
+        ),
+        _Page.planning => _PlanningPage(
+          key: ValueKey((w.branch, w.branchIds[w.branch])),
+          w: w,
+          openItem: (name) {
+            go(_Page.inventory);
+            search.text = name;
+            searchFor(name);
+          },
+        ),
         _Page.count => StockCountPage(
           key: ValueKey((
             w.branch,
@@ -770,7 +1027,11 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
         body: SafeArea(
           child: Row(
             children: [
-              if (!mobile) SizedBox(width: sideWidth, child: sidebar()),
+              if (!mobile)
+                SizedBox(
+                  width: sideWidth,
+                  child: sidebar(rail: _collapsed),
+                ),
               Expanded(
                 child: Column(
                   children: [
@@ -801,7 +1062,7 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
         bottomNavigationBar: mobile
             ? NavigationBar(
                 height: 65,
-                backgroundColor: white,
+                backgroundColor: lightSilver,
                 indicatorColor: soft,
                 selectedIndex: math.min(4, section.index),
                 onDestinationSelected: (idx) {

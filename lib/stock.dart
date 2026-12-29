@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 enum Branch { oyudent, centech }
 
 /// User-entered and imported spellings of a brand can differ in case or spacing.
@@ -12,18 +14,26 @@ enum ActionType { receive, issue, count, transfer }
 class Product {
   Product._({
     required this.id,
-    required this.name,
-    required this.category,
+    required this._name,
+    required this._category,
     this.code = '',
-    this.manufacturer = '',
-    this.mongolianName = '',
-    this.descriptionEn = '',
-    this.descriptionMn = '',
-    this.country = '',
+    this._manufacturer = '',
+    this._mongolianName = '',
+    this._descriptionEn = '',
+    this._descriptionMn = '',
+    this._country = '',
   });
 
-  final String id, name, category, code, manufacturer, mongolianName;
-  final String descriptionEn, descriptionMn, country;
+  final String id, code;
+  String _name, _category, _manufacturer, _mongolianName;
+  String _descriptionEn, _descriptionMn, _country;
+  String get name => _name;
+  String get category => _category;
+  String get manufacturer => _manufacturer;
+  String get mongolianName => _mongolianName;
+  String get descriptionEn => _descriptionEn;
+  String get descriptionMn => _descriptionMn;
+  String get country => _country;
 
   Product._fromJson(Map<String, dynamic> json)
     : this._(
@@ -199,24 +209,27 @@ class Item {
     required this.branch,
     required this.spec,
     required this._shelf,
-    required this.lot,
+    required this._lot,
     required this.price,
     required this._minimum,
-    required this.expiry,
-    this.lotSaleNet,
+    required this._expiry,
+    this._lotSaleNet,
     this._qty = 0,
   });
 
-  final String id, lot;
-  String _shelf;
+  final String id;
+  String _shelf, _lot;
+  String get lot => _lot;
   String get shelf => _shelf;
   final Variant spec;
   final Branch branch;
   final int price;
   int _minimum;
   int get minimum => _minimum;
-  final DateTime? expiry;
-  final num? lotSaleNet;
+  DateTime? _expiry;
+  DateTime? get expiry => _expiry;
+  num? _lotSaleNet;
+  num? get lotSaleNet => _lotSaleNet;
   int _qty;
 
   Product get product => spec.product;
@@ -246,9 +259,13 @@ class Item {
         lotSaleNet: json['lotSaleNet'] as num?,
         qty: json['qty'] as int,
         minimum: json['minimum'] as int,
-        expiry: json['expiry'] == null
-            ? null
-            : DateTime.parse(json['expiry'] as String),
+        // The live catalog already parsed and validated the calendar day.
+        // Disk snapshots still store an ISO string.
+        expiry: switch (json['expiry']) {
+          null => null,
+          DateTime day => day,
+          final value => DateTime.parse(value as String),
+        },
       );
 
   Map<String, dynamic> toJson() => {
@@ -320,16 +337,23 @@ class StockBook {
   static const duplicateProduct =
       'This product already exists for this brand and category.';
   static const duplicateRef = 'This reference already belongs to a variant.';
-  static const duplicateBarcode = 'This barcode is already in use.';
+  static const duplicateBarcode = 'This lot number is already in use.';
   static const invalidBarcode =
-      'A barcode must use printable ASCII characters.';
+      'A lot number must use printable ASCII characters.';
   static const duplicateLot =
       'This reference and lot already exist on this shelf.';
   static const tooManyPhotos = 'A variant can have up to four photos.';
 
   final List<Product> products = [];
   final List<Variant> variants = [];
-  final List<Item> items = [];
+  final List<Item> _items = [];
+  late final List<Item> items = UnmodifiableListView(_items);
+  // Balances are appended only, and a shelf/lot correction retains its ID.
+  // Delay indexing until a receipt, transfer or count resolves a balance.
+  // Reverse iteration keeps the old first-match behavior for legacy IDs.
+  late final Map<String, Item> _byItemId = {
+    for (final row in _items.reversed) row.id: row,
+  };
   final List<Movement> movements = [];
 
   StockBook.empty();
@@ -340,7 +364,7 @@ class StockBook {
   StockBook catalogPreview({Variant? editing}) {
     final copy = StockBook.empty();
     copy.products.addAll(products);
-    copy.items.addAll(items);
+    copy._items.addAll(items);
     copy.movements.addAll(movements);
     for (final v in variants) {
       copy.variants.add(
@@ -376,7 +400,7 @@ class StockBook {
       for (final row in (json['items'] as List).cast<Map<String, dynamic>>()) {
         final spec = byVariant[row['variantId']];
         if (spec == null) throw const FormatException('Unknown variant.');
-        items.add(Item._fromJson(row, spec));
+        _items.add(Item._fromJson(row, spec));
       }
     }
     // Legacy snapshots contain empty barcodes. Preserve every printed code,
@@ -425,7 +449,7 @@ class StockBook {
         variants.add(v);
         return v;
       });
-      items.add(Item._fromJson(row, spec));
+      _items.add(Item._fromJson(row, spec));
     }
   }
 
@@ -437,15 +461,18 @@ class StockBook {
     'movements': movements.map((m) => m.toJson()).toList(),
   };
 
-  Item item(String id) => items.firstWhere(
-    (i) => i.id == id,
-    orElse: () => throw ArgumentError.value(id, 'itemId', 'Unknown item'),
-  );
+  Item item(String id) =>
+      _byItemId[id] ??
+      (throw ArgumentError.value(id, 'itemId', 'Unknown item'));
 
   static String _key(String value) => value.trim().toUpperCase();
 
   /// Never reuse a printed identifier as an auto-generated code of another type.
-  String Function() _generator(String prefix, Iterable<String> reserved) {
+  String Function() _generator(
+    String prefix,
+    Iterable<String> reserved, {
+    String? preferred,
+  }) {
     final used = {
       for (final v in variants) ...[
         _key(v.ref),
@@ -457,6 +484,7 @@ class StockBook {
     };
     var n = 1;
     return () {
+      if (preferred != null && used.add(_key(preferred))) return preferred;
       while (n <= 999999) {
         final value = '$prefix-${(n++).toString().padLeft(6, '0')}';
         if (used.add(value)) return value;
@@ -471,6 +499,25 @@ class StockBook {
       _generator('OYB', reserved)();
   String nextLot([Iterable<String> reserved = const []]) =>
       _generator('LOT', reserved)();
+
+  /// Two counters may have different drafts for the same receipt. A pending
+  /// count is not yet in the server's list of assigned lot numbers.
+  String lotForStock(
+    String branchId,
+    String stockId,
+    Iterable<String> reserved,
+  ) {
+    final code = 'LOT-$branchId-$stockId';
+    return _generator(
+      'LOT',
+      reserved,
+      preferred:
+          RegExp(r'^LOT-[0-9A-Za-z]+-[0-9A-Za-z]+$').hasMatch(code) &&
+              code.length <= 32
+          ? code
+          : null,
+    )();
+  }
 
   Product? catalogProduct(String name, String category, String manufacturer) {
     for (final product in products) {
@@ -555,6 +602,37 @@ class StockBook {
       descriptionMn: descriptionMn.trim(),
       country: country.trim(),
     );
+  }
+
+  /// The product object is shared by all its variants and branch balances.
+  /// Validate before changing it so an invalid edit leaves every link intact.
+  void updateCatalogProduct({
+    required Product product,
+    required String name,
+    required String mongolianName,
+    required String category,
+    required String manufacturer,
+    required String country,
+    required String descriptionEn,
+    required String descriptionMn,
+  }) {
+    if (!products.contains(product) ||
+        name.trim().isEmpty ||
+        category.trim().isEmpty) {
+      throw ArgumentError('Select a product and enter a name and category.');
+    }
+    final other = catalogProduct(name, category, manufacturer);
+    if (other != null && other != product) {
+      throw ArgumentError(duplicateProduct);
+    }
+    product
+      .._name = name.trim()
+      .._mongolianName = mongolianName.trim()
+      .._category = category.trim()
+      .._manufacturer = manufacturer.trim()
+      .._country = country.trim()
+      .._descriptionEn = descriptionEn.trim()
+      .._descriptionMn = descriptionMn.trim();
   }
 
   /// Legacy combined registration for fixtures and stock imports only.
@@ -724,7 +802,7 @@ class StockBook {
   }
 
   void setMinimum(Item item, int minimum) {
-    if (!items.contains(item)) throw ArgumentError('Unknown lot.');
+    if (_byItemId[item.id] != item) throw ArgumentError('Unknown lot.');
     _checkRange(minimum, 'minimum', 0, maxQuantity);
     item._minimum = minimum;
   }
@@ -830,7 +908,7 @@ class StockBook {
       throw ArgumentError(duplicateLot);
     }
     int number = items.length + 1;
-    while (items.any((i) => i.id == 'sku-$number')) {
+    while (_byItemId.containsKey('sku-$number')) {
       number++;
     }
     final row = Item._(
@@ -846,13 +924,33 @@ class StockBook {
           ? null
           : DateTime(expiry.year, expiry.month, expiry.day),
     );
-    items.add(row);
+    _items.add(row);
+    _byItemId[row.id] = row;
     return row;
+  }
+
+  /// Update the counted balance in place, retaining its cost and movement IDs.
+  /// A null sale price leaves the existing lot/variant price selection intact.
+  void correctCountDetails(
+    Item row, {
+    required String lot,
+    required DateTime? expiry,
+    num? saleNet,
+  }) {
+    if (_byItemId[row.id] != row ||
+        (lot.trim().isEmpty && row.lot.isNotEmpty) ||
+        (saleNet != null &&
+            (!saleNet.isFinite || saleNet < 0 || saleNet > maxPrice))) {
+      throw ArgumentError('Invalid count details.');
+    }
+    row._lot = lot.trim();
+    row._expiry = expiry;
+    if (saleNet != null) row._lotSaleNet = saleNet;
   }
 
   /// An approved relocation keeps the lot and its movement history intact.
   void setShelf(Item row, String shelf) {
-    if (!items.contains(row) || shelf.trim().isEmpty) {
+    if (_byItemId[row.id] != row || shelf.trim().isEmpty) {
       throw ArgumentError('Choose a valid stock row and shelf.');
     }
     if (items.any(

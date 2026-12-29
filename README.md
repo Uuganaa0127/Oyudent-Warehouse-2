@@ -1,19 +1,103 @@
-# Oyudent Warehouse 0.4.22
+# Oyudent Warehouse 0.5.2
 
 One Flutter application serves Oyudent and Centech. Login, inventory, product registration, Add with AI, receipts, transfers, stock counts, reference data and warehouse maps share the same screens.
 
-## Windows AI setup in 0.4.22
+## Changes in 0.5.2
 
-1. Open the Windows x64 EXE and sign in to the profile you will use.
-2. Open **Receipts** or **Add with AI** and click **Install and enable AI** (**AI суулгаж асаах**).
-3. Keep Warehouse open. The first setup downloads about 3–4 GB. Allow at least 6 GB of free disk space. On an RTX 3060, close other GPU applications to free 5,200 MiB of video memory. The setup tries CPU if CUDA is unavailable or the GPU test fails.
-4. Check for **AI ready · NVIDIA CUDA** or **AI ready · CPU**. Warehouse checks the product translator and runs an invoice recognition test using a generated image. Review invoice lines and translations before saving.
+- **All products** shows the Mongolian name when available and the lot numbers recorded at the selected branch. Search either name or a lot number. A variant without a recorded lot shows its catalog barcode.
+- Select **Edit product** on a product row to update its name, Mongolian name, description, category or brand. Warehouse checks for concurrent edits and verifies the saved values on the existing product ID. The supplier determines the country. Existing variants and stock stay intact.
+- New Warehouse transfers keep each stock ID, original receipt, lot number and expiry together. The receiving invoice is checked by variant, warehouse, lot, expiry and quantity. Multiple lots from the same supplier invoice stay separate.
 
-Warehouse enables Qwen3-VL 4B for both invoice reading and product translation on this profile. It starts the local server when needed. No Python, Unsloth Studio, manual model placement or separate CUDA toolkit installation is required. The NVIDIA driver must already work for GPU mode. You can select an existing custom model again after setup. **Check or repair AI** verifies installed files and runs the tests again. If an existing model has a conflicting checksum, the app leaves it untouched. Move that file out of the model folder before retrying.
+**Deployment requirement** — Install the transfer-lot update in Admin Backend before dispatching new Warehouse orders in any app. An older server leaves the receiving batch blank. Warehouse keeps these orders pending when the server cannot confirm support. Do not dispatch those orders from POS or Admin until the server is updated.
+
+## Dispatch a transfer from Warehouse or POS
+
+Use one app for each dispatch. Both work with the same order. The sending branch needs **Зарлага гаргах** permission. A pending order has been saved. A processing order is being prepared. Both can still be waiting for stock to move.
+
+1. In Warehouse, select the **sending branch**. Open **Transfers → Show pending** and select the existing order.
+2. Choose **Review dispatch**. Confirm the invoice, destination, warehouses, lot numbers, expiry dates and quantities. Choose **Dispatch now** only when the goods are ready to leave. The updated server uses its current time and issues the selected source lots. Orders without a lot selection use FIFO.
+3. Check **Receipt verified**. If the response was lost, choose **Check status** to reload the order without sending it again. If the receipt is missing, check POS stock movements and the receiving branch before doing anything else.
+
+To dispatch in **POS 1.1.17** instead, select the sending branch online. Open **Зарлага → Бүх зарлага**, refresh, and locate the same invoice number. For a pending order, choose **Бэлтгэж эхлэх → Бэлтгэж байна төлөвт шилжүүлэх**. If it is already being prepared, skip that step. Choose **Зарлагын баримт үүсгэх**, pick the date and confirm **Хүргэлт бүртгэх**. The **баримт үүсгэхгүй** menu option changes only the status. It does not move stock. Refresh Warehouse to verify the receiving invoice.
+
+## Changes in 0.5.0
+
+- **Warehouses → Add shelf** lets you select the physical warehouse and reuse a section. Enter `1` or `C-1` for Centech section 1. In the same section, `C-1-1-1` is the bottom level of shelf 1 and `C-1-2-1` is the bottom level of shelf 2. The app suggests the next free shelf number. The warehouse map marks empty locations in gray, stocked locations in teal, items expiring within 30 days in orange and expired items in red.
+- **Shelf scan** has its own sidebar entry. Use **QR labels** to print or save labels. Scan or select a shelf, scan each lot and enter the quantity. Check misplaced items before sending one count for approval. Unscanned items keep their recorded quantities.
+- **Transfers** shows the sender, destination, status and days since the invoice date. Check a dispatched transfer against its linked receiving invoice to compare quantities by variant. Missing details leave the result unverified.
+- **Receipts** can remember reviewed invoice columns and product matches for each supplier on this device. Review changes in unit cost or quantity and any selling price below cost. Enter selling prices manually.
+- **Overview** links to records needing attention, including missing lots or expiry dates, negative stock, pending dispatches and count approvals that still need verification on this device. Users with review access to multiple branches can compare branches. The app remembers the silver or dark theme.
+- **Stock forecast** estimates demand and suggests reorder quantities from 14, 30, 60 or 90 completed days of sales. It uses the earliest expiring lots first and assumes matched incoming stock arrives within the target period. Check delivery dates before ordering. Forecasting never submits an order or posts a receipt.
+
+## Changes in 0.4.25
+
+- Select the sidebar button beside search to make room for wide tables. Select a category or brand on Overview to open the matching inventory. The stock chart includes the units in smaller groups under **Other**.
+- **Pending dispatch** means the sender saved the transfer. For Oyudent and Centech transfers, dispatch moves the stock and creates the receiving branch’s `TR-` receipt. Use the pending filter in Transfers to find outstanding orders.
+- **Warehouses → Add shelf** suggests an available number. Review the warehouse, shelf and number of levels before saving. Printed codes such as `O-1-1-2` (Oyudent, section 1, shelf 1, second level) are separate from the IDs used to save locations.
+
+## Lot numbers and count approval
+
+- In **Review invoices**, red lines explain what blocked approval. Choose **Edit line** to correct the quantity, shelf, lot, expiry or price. **Keep original price** restores both recorded prices. **Keep receipt details** also restores the recorded lot and expiry. **Exclude line** leaves an overlapping stock ID out of a multi-product correction. **Undo** restores it.
+- **Review correction** checks the revised report before any decision. The server stores immutable counts. **Reject and resubmit** rejects the original and sends one new report for a separate approval. The two writes are separate. If sending fails, reopen the original on the same PC and account to retry the saved correction. An uncertain submission retries the same timestamped data. Approved reports remain read-only and support syncing outstanding changes.
+- Counts can correct dated, unnumbered imports when the complete original receipt, branch, and stock IDs are verified. The invoice number remains blank. A zero unit cost may default to the net price on the server.
+
+- For a POS opening with zero units received, review the **existing** count under **Stock count → Review invoices**. Warehouse checks the original stock ID and quantity, applies the count once and saves the lot, expiry, price and shelf. The POS opening stays at zero units received. When its unit cost is zero, the server defaults it to the net price.
+- Check the warning about overlapping pending counts before confirming. Approval affects every product in the selected report. If a second count covers the same stock, compare the proposed values and check the other lines before deciding.
+
+- In **Add product**, select **Auto** or leave **Lot number** blank. Warehouse checks the number against the shared product catalog before saving. A QR label encodes that same number. If you enter a duplicate manually, the form asks you to choose another.
+- In **Stock count**, **Refresh** reloads branch balances. Check the lot number, expiry and shelf, then send the session for approval. A short confirmation includes the report number. If the app reports an unverified submission, check **Count history** before sending anything again.
+- Approve in Warehouse to apply receipt changes and move counted units to their new shelves. A move needs permission to edit locations. A receipt change needs permission to edit incoming invoices.
+- After approval on the Admin website or an interrupted update, open **Count history → Review counts**, select the approved report, then choose **Check and sync changes**. Refresh an open report to see a decision made on another PC. The sync checks what was already saved and skips those writes.
+
+## Windows AI setup
+
+1. Open the Windows x64 EXE. Let it check the PC. The hardware check and sign-in do not download models.
+2. Choose **Start AI** to verify an installed model. Warehouse prefers a complete Qwen3-VL 4B installation and can use an existing Gemma 4 E2B installation. Login, invoice reading and product translation share the same setup.
+3. If files are missing on a supported RTX PC, review the size on **Install and start AI**. A fresh setup downloads one Qwen3-VL 4B model, its image adapter and the required llama.cpp and CUDA runtime files. Allow 6 GB of disk space and 5,200 MiB of free video memory. On a PC without a supported GPU, optional CPU setup is available in Receipts and Add with AI.
+4. Wait for the local tests to finish. Check the recognized lines and translations before saving. A compatible setup can be rechecked without downloading the files again.
 
 ## Changes in 0.4.21
 
 - Open **Receipts** and select **Negative stock** to review internal POS lots whose invoice numbers start with `NEG-STOCK-`. These read-only records show their current balance, including zero. Regular receipts and the dashboard exclude these lots. You can also filter for them in Activity.
+
+## Changes in 0.4.20
+
+- Open the Windows app and let the sign-in screen check this PC. **Install and start AI** downloads only missing components. **Start AI** uses an installed model. A local text and image test runs before enabling invoice recognition and product translation.
+- The packaged executable includes the installer and Node.js for product search. Setup checks the signed-in Windows user's local files and needs no separate Python, Unsloth or Ollama installation. Product web search requires internet access.
+- **Remember reviewed matches** reuses verified invoice selections even without a GPU training environment. Suggestions always require review.
+
+## Changes in 0.4.19
+
+- Overview uses the selected branch's loaded data. Choose a total to see inventory or pending incoming invoices. Low stock counts shelf balances at or below their minimum. Near expiry includes expired stock and positive balances expiring within 30 days. Choose **Zero** or **Expired** to narrow the list.
+- When a branch returns no minimums, click **Alert at ≤ 0** in Low stock to choose a limit for the current session. It applies only to that branch's dashboard, inventory filters and alerts. Product records remain unchanged. Units on hand counts positive balances. Warehouse flags incomplete totals if it excludes fractional or missing quantities.
+- Switch the stock chart between category and brand. Select a named bar to filter Inventory. Percentages are shares of all units on hand, including groups below the top four. The period menu changes both the daily chart and its totals. Connected mode counts documents. Demo mode counts units received and issued.
+- Add an incoming invoice, resume a count or open an authorized count review from Overview. **Refresh overview** reloads the branch. The timestamp shows the latest successful stock read.
+- A refresh reuses its verified branch list and product index. Independent reads can run together, with up to four detail requests at once. Count approval rechecks the report and affected receipts before saving. Receipt changes are still written and verified individually.
+
+## Changes in 0.4.18
+
+- In **Stock count**, use **Add to count** for each lot. Updating a saved shelf replaces its line. **Finish count** opens one invoice with the entire branch session, including filtered products and other pages. **Continue counting** returns to the draft.
+- Select **Send for approval** once. Warehouse sends one count report and shows its number. Signed-in staff can then begin the next session. If Warehouse cannot verify the submitted lines, check **Count history** before trying again.
+- Reviewers can open **Review invoices** to approve or reject a whole session. The totals include every page. Lot, shelf, expiry and selling price changes are shown with the quantities. A stock count has its own report number and does not create an incoming delivery.
+
+## Changes in 0.4.17
+
+- On Windows, choose **Start AI** before signing in to check your hardware and test a compatible local model. If files are missing, you can approve a verified download of the portable llama.cpp runtime with CUDA, the Qwen3-VL 4B model, or both.
+- New receipts and saved invoice edits no longer have purchase cost fields. Enter selling prices manually, even when invoice pricing is on.
+- In **New incoming invoice**, turn on **AI invoice pricing** to calculate unit costs from invoice prices. Enter an exchange rate for foreign invoices. Warehouse splits freight, customs and two other charges in MNT across lines by value.
+
+## Changes in 0.4.16
+
+- Each received lot number is its barcode in Warehouse. Leave **Lot number** blank on a new receipt to generate a code. For existing stock with an empty lot, Stock count previews the code and saves it to the original receipt only after approval. Shelves of the same stock share a code. If a server supplies neither the lot field nor a receipt link, verify the receipt before assigning a code.
+- Stock labels use the saved lot by default. When several lots exist, select one to print. The shared variant code stays available for older labels.
+- Stock count price corrections affect selling prices only.
+
+## Changes in 0.4.15
+
+- Stock count (Тооллого) can now correct the lot number, expiry and selling price on a received lot. Use the same values on every shelf of that stock. Submit the count and check that the proposed changes appear in **Count history → Review counts** before approving. Older reports with plain text notes require a manual receipt edit.
+- After approval in Warehouse, the app saves the corrections to the original receipt and checks the saved values. The reviewer needs permission to edit receipts. The product barcode, purchase cost and original quantity received stay unchanged. Rejection leaves the receipt untouched.
+- Approval and receipt editing are separate requests. If a receipt has changed since the count, check it before making further edits.
+- The silver background and section borders separate the panels. Product search supports **Lot number**.
 
 ## Changes in 0.4.14
 
@@ -81,7 +165,7 @@ The packager writes a single versioned EXE under `build/artifacts`. It checks th
 
 Sign in with your Oyudent account. The app uses the Warehouse 1.7.3 login and account endpoints, keeps your session in memory and reads the authorized branches, stock, catalog, reference data and invoices. Select a branch using the top-right picker. If several sites have the same name, the picker displays their server IDs. Switching clears the prior balances and loads the selected site. Drafts are kept separately by account and branch. A warning identifies missing catalog or stock data when only part of the download succeeds. A failed load shows a retry action. Sign out from the sidebar.
 
-**Signed-in submissions can change production data.** Use Continue with demo to practice with sample records. Open local AI from the sign-in page works in the local workspace. Open Add with AI from the signed-in sidebar to work with your branch's catalog. Reviewing an AI suggestion or saving an incoming invoice does not submit stock.
+**Signed-in submissions can change production data.** Use Continue with demo to practice with sample records. **Product assistant** on the sign-in page opens the local workspace. Open Add with AI from the signed-in sidebar to work with your branch's catalog. Reviewing an AI suggestion or saving an incoming invoice does not submit stock.
 
 ## Find a product by brand
 
@@ -89,7 +173,7 @@ Sign in with your Oyudent account. The app uses the Warehouse 1.7.3 login and ac
 2. If a match is missing, use Add product or Add variant directly in the search list. Registration keeps your brand, invoice number and earlier lines. Saving returns to the original line. A single new variant is selected automatically. If you created several, choose one from the Variant dropdown.
 3. Changing a brand asks for confirmation before removing incompatible selections. Scanning another brand leaves the line unchanged. Imported invoices use your selected brand first. If a file includes several recognized brands and no brand is selected or explicitly declared, it can be reviewed as a mixed delivery.
 4. Use the Brand filters in Inventory, All products, Receipts, Incoming invoices, Transfers and Stock count. Stock transfers work with available lots. Use the missing-product request during a count if the item is absent.
-5. All prices are in whole Mongolian tögrög (MNT). When an imported price is marked with another currency, review the original, convert the amount separately and enter the MNT cost. Online amounts unavailable in MNT are shown with a dash.
+5. Enter selling prices in whole Mongolian tögrög (MNT). For foreign invoices, turn on **AI invoice pricing**, check the three-letter invoice currency and enter the MNT value of one unit of that currency. MNT invoices need no exchange rate. Online amounts unavailable in MNT are shown with a dash.
 
 ## Finding missing catalog data
 
@@ -111,20 +195,22 @@ All products includes products with zero stock. Opening a product or selecting i
 
 Open **Receipts** and select an invoice. The detail window loads its product lines by receipt and branch. Search within a multi-line invoice by product, variant, REF or lot. Use Retry when loading fails. The list search includes lines loaded for that branch.
 
-Choose **Edit invoice** to correct its number, date, quantities, lots, expiry dates and MNT unit costs. For online receipts, check sale prices with and without VAT. Fill any missing sale prices before saving. Product, variant, warehouse and stock identifiers stay attached to each original line. Linked transfers and records missing the required identifiers or original quantities are read-only.
+Choose **Edit invoice** to correct its number, date, quantities, lots and expiry dates. The editor preserves the saved unit costs. For online receipts, check sale prices with and without VAT. Fill any missing sale prices before saving. Product, variant, warehouse and stock identifiers stay attached to each original line. Linked transfers and records missing the required identifiers or original quantities are read-only.
 
 Closing the editor keeps unfinished changes on this device. Discard edits clears them. Confirming a signed-in edit can change the live stock. The app checks the original lines again before submitting and sends one update with the existing invoice ID. If an update is unconfirmed, refresh the invoice and balances before retrying.
 
 ## Receipts, transfers and storage
 
 - Select New incoming invoice. Enter a number, choose a brand from the searchable list, select products and variants and enter expected quantities. You can also import invoice text or a file. Save incoming keeps the record in the selected branch. The overview shows the expected products. You can also choose Save as incoming from a new receipt.
-- Open Edit & receive on arrival. Check actual quantities, lot, shelf, expiry and cost. Use Save changes to keep waiting, or Confirm receipt to update inventory once and move the invoice to Receipts. Closing the editor keeps unfinished changes on this device. Cancelling a pending invoice leaves stock unchanged.
-- Enter cost and prices in MNT. The VAT calculation uses 10%. The receiving form maps each lot to its registered warehouse and shelf IDs. In the event of an unconfirmed save, refresh the server records and check for duplicates before submitting again.
-- Transfers lists the invoices between Oyudent and Centech. New transfer creates a pending order to the other company. Stock moves when that order is shipped in POS or admin. If the reply is lost, press Create order again. The same order is returned instead of a second one. Delivered transfers and linked receiving invoices remain read-only.
-- Add warehouse and Add shelf send the new names and addresses to the server. Delete shelf removes an empty address on servers with a shared map. The server refuses if the shelf holds stock or is in a pending count, and columns are removed from the last one.
+- Turn on **AI invoice pricing** to review or enter each **Invoice unit price**. Imported source text stays visible for comparison. Enter **Freight**, **Customs**, **Other charge 1** and **Other charge 2** as whole MNT amounts. Leave unused charges blank. Each line receives a share of the charges in proportion to its invoice value (quantity × unit price). Review **Per unit with charges** before receiving stock. The calculation works without a local model.
+- With pricing off, manually entered lines reuse the variant's previous unit cost in the branch. A new manual line with no cost history uses zero.
+- Open Edit & receive on arrival. Check actual quantities, lot, shelf and expiry. Enter selling prices manually in MNT. The VAT calculation uses 10%. Use Save changes to keep waiting, or Confirm receipt to update inventory once and move the invoice to Receipts. Closing the editor keeps unfinished changes on this device. Cancelling a pending invoice leaves stock unchanged.
+- The receiving form maps each lot to its registered warehouse and shelf IDs. In the event of an unconfirmed save, refresh the server records and check for duplicates before submitting again.
+- Transfers lists orders between Oyudent and Centech. If a response is lost, refresh and check Admin for the existing order before retrying. Delivered transfers and linked receiving invoices remain read-only.
+- Add warehouse and Add shelf send the new names and addresses to the server. Delete shelf removes an empty address on servers with a shared map. The server refuses if the shelf holds stock or is in a pending count.
 - In Warehouses add a warehouse with an optional address, select it and add shelves. Rotate, zoom or tap a shelf. Search for any product, shelf or lot, then select a result to locate it. All products lists the local catalog including zero balances. Inventory shows branch lots and shelves.
 - In Warehouses open Edit layout. Add a shelf, move it by dragging or swap two positions. Set floor and shelf dimensions in centimetres, choose the level count, and use Add wall, Remove wall, Clear walls or Undo. The 3D preview updates with the floor plan. Save layout to apply the changes.
-- Enter a number for a new rack and choose 1 to 8 columns, numbered from the left. C-1-1 is Centech, shelf 1, first column. O-1-2 is Oyudent, shelf 1, second column. Each column appears in the receiving and counting lists. Older and custom shelf codes remain valid.
+- A numbered shelf has 1 to 8 levels, starting at the bottom. Each level has its own address in receiving and counting. The map groups them vertically. Existing custom labels and three-part column codes stay valid.
 - When a warehouse supplies an integer `layout_version`, Save layout sends the 3D drawing, walls and rack positions to the branch server. Otherwise the saved drawing stays on this device for that account, branch and warehouse. Moving a rack on the map changes the drawing only. To move stock, open a lot in Inventory and use Move stock.
 - Reference data uses the server’s supported groups. Weight comes from the variants.
 
@@ -134,7 +220,7 @@ On Windows, open **Add with AI → Find products**. Search by name, REF or manuf
 
 Web search uses Node.js 22 or later and an internet connection. If the runtime is missing, Set up web search downloads Node.js 24 from nodejs.org into the local user profile and verifies it before use. It does not require an administrator token. Searches send the brand and query to the search service. Reading product pages requests the selected page and its public images.
 
-In **Add with AI**, choose a translation model such as Qwen3 4B, select GPU or CPU, and turn on **Product AI**. Choose CPU if GPU memory is low. Review the source, English description, Mongolian name, translation, amounts and warnings. Choose Approve translation to teach the app your correction. Exact matches work offline without a GPU. Similar approved examples help the local model translate other products from that brand. This reuses examples without modifying model weights. On Windows, Export training data creates approved JSONL and separate Unsloth train and evaluation files under Documents/Oyudent/Training. The evaluation file stays empty until there are at least five distinct product groups.
+In **Add with AI**, use the same model selected at setup for product translation. If you need a different installed model, choose it in the translation controls. Review the source, English description, Mongolian name, translation, amounts and warnings. Choose Approve translation to teach the app your correction. Exact matches work offline without a GPU. Similar approved examples help the local model translate other products from that brand. This reuses examples without modifying model weights. On Windows, Export training data creates approved JSONL and separate Unsloth train and evaluation files under Documents/Oyudent/Training. The evaluation file stays empty until there are at least five distinct product groups.
 
 Review registration opens the standard product form with the selected photos, REF, size, weight and descriptions. Save product adds it to the shared catalogue. Translation approval and stock receipt are separate actions.
 
@@ -144,9 +230,9 @@ The search, photo extraction and translation modules from the Warehouse AI proje
 
 Open **Receipts → New receipt** to read a photo or PDF and compare the invoice with the active catalog. No brand is required for import. Registered variants, possible missing variants, new products and ambiguous matches appear separately. Select the correct existing product before adding a variant. Review the prefilled details and save each missing item. Registering does not receive stock. Check every line before confirming receipt.
 
-Local AI is off by default. On a supported PC, turn on the invoice model in Receipts. Product AI has a separate switch. Read photo / PDF accepts JPEG, PNG and unlocked PDF files up to 32 MB and eight pages. This runs on the PC. The model may misread or omit lines. Compare the suggestions with the original, including units, currency and invoice totals. Review text displays the extraction and the separate Windows OCR text when available. Do not post until every row is accounted for.
+Local AI is off by default. At launch, Warehouse checks the CPU, RAM, GPU, video memory, free disk space and installed models locally. Sign-in remains available during the check. Select **Start AI** if a supported model is installed. A successful structured text and image test enables both the invoice reader and Product AI. Warehouse loads the model on demand and releases it after each job. Open **Local AI settings** in the sidebar to recheck or turn off AI. Settings chosen before login apply to the next profile. Existing accounts retain separate preferences unless you explicitly change them.
 
-The app downloads pinned llama.cpp b13677 Windows x64 binaries from GitHub and Qwen3-VL 4B Instruct Q4_K_M with the Q8 vision projector from Qwen on Hugging Face. It checks the SHA-256 digests before use. The runtime stays under %LOCALAPPDATA%/Oyudent/Warehouse/ai and the model under %USERPROFILE%/Oyudent-AI/Models/Qwen3-VL-4B. Setup does not change the system PATH. OCR and manual entry remain available.
+When needed, GPU setup uses pinned llama.cpp b13747 Windows x64 binaries from GitHub. The optional CPU installer uses b13677. A new model install uses Qwen3-VL 4B Instruct Q4_K_M with the Q8 vision projector from Qwen on Hugging Face. It checks the SHA-256 digests before use. The runtime stays under %LOCALAPPDATA%/Oyudent/Warehouse/ai and the model under %USERPROFILE%/Oyudent-AI/Models/Qwen3-VL-4B. Setup does not change the system PATH. OCR and manual entry remain available.
 
 If the model is off or unavailable, Windows OCR can still read text. The review compares independently readable invoice lines with AI output. Check flagged rows against the original document and correct them before confirming. Other formats may need manual edits. Phones, tablets and browsers without the Windows runtime use manual entry or pasted text. Device data stays local.
 
@@ -165,7 +251,7 @@ The packaged EXE includes the assistant scripts, Node.js and the Visual C++ runt
 
 Turn on **Local AI**, then **Invoice matching** to opt in. A built-in CPU matcher works without Python. A compatible existing CUDA PyTorch installation can accelerate it. OY_TRAIN_PYTHON can point to a compatible Python executable.
 
-After reviewing the extracted product lines, select Learn reviewed matches, or post a reviewed receipt while learning is enabled. The app keeps up to 256 distinct supplier product names and codes with the selected variant ID. Later confirmations replace earlier mappings. Only structured rows with a selected variant and no pending disagreement qualify.
+Review extracted lines and choose **Save reviewed matches** or post a reviewed receipt while learning is enabled. Warehouse keeps up to 256 distinct structured supplier product names and codes with the selected variant ID. Later confirmations replace earlier mappings. Lines awaiting review or with ambiguous codes are excluded.
 
 The local matcher learns a small kernel classifier from text features. Qwen and Gemma remain unchanged. For an unrecognized line, the app offers a learned suggestion when scores are sufficiently distinct. Select the suggestion to use it. The model never posts stock. History shows saved matches, Train now retrains and Swap with previous model reverses a training update. When enough examples exist, the display compares the trained matcher and nearest text similarity on held-out examples. Small samples cannot establish real-world accuracy. Turning learning off stops training and suggestions and keeps the local history. Reset demo removes local training data along with both branches.
 
@@ -183,4 +269,3 @@ node --test test/brand_reader_test.mjs
 ```
 
 API tests use mock responses. The optional hardware and filesystem tests require a separate opt-in. No live account or stock update is needed to run the test suite.
-

@@ -16,6 +16,71 @@ void main() {
     await fonts.load();
   });
 
+  testWidgets(
+    'Pricing enabled before import shows the supplier currency and preserves manual sales',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1360, 960);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      await t.pumpWidget(WarehouseApp(model: Workspace(StockBook.demo())));
+      await t.pumpAndSettle();
+      Finder key(String id) => find.byKey(ValueKey(id));
+      Future<void> tap(Finder target) async {
+        await t.ensureVisible(target.first);
+        await t.pumpAndSettle();
+        await t.tap(target.first);
+        await t.pumpAndSettle();
+      }
+
+      String value(String id) => t
+          .widget<EditableText>(
+            find.descendant(of: key(id), matching: find.byType(EditableText)),
+          )
+          .controller
+          .text;
+      await tap(find.text('Incoming invoices'));
+      await tap(key('new-incoming'));
+      await tap(key('invoice-pricing-switch'));
+      await tap(key('paste-data'));
+      await t.enterText(key('import-text'), '''Invoice: INV-4058
+Currency: USD
+ASA-0601 | Dental mirror | 6 | A971 | 2028-05-11 | 12.50
+VM9-A2-12 | Ceramic powder | 8 | A974 | 2028-08-20 | 28.75''');
+      await tap(key('match-lines'));
+      expect(value('pricing-currency'), 'USD');
+      expect(value('pricing-unit-0'), '12.50');
+      expect(value('pricing-unit-1'), '28.75');
+      expect(value('receipt-sale-cost-0'), isEmpty);
+      expect(find.text('Sale excl. VAT  —'), findsOneWidget);
+      for (final (field, amount) in [
+        ('rate', '3500'),
+        ('freight', '22000'),
+        ('customs', '32000'),
+        ('other-1', '5000'),
+        ('other-2', '2000'),
+      ]) {
+        await t.enterText(key('pricing-$field'), amount);
+        await t.pumpAndSettle();
+      }
+      expect(find.text('1,128,500 MNT'), findsOneWidget);
+      expect(find.text('Added to line · 15,000 MNT'), findsOneWidget);
+      expect(find.text('Added to line · 46,000 MNT'), findsOneWidget);
+      await t.enterText(key('receipt-sale-cost-0'), '500.00');
+      await t.pumpAndSettle();
+      expect(value('receipt-sale-cost-0'), isEmpty);
+      await t.enterText(key('receipt-sale-cost-0'), '72000');
+      await t.pumpAndSettle();
+      await tap(key('invoice-pricing-switch'));
+      expect(key('pricing-freight'), findsNothing);
+      await tap(key('invoice-pricing-switch'));
+      expect(find.text('1,128,500 MNT'), findsOneWidget);
+      expect(value('receipt-sale-cost-0'), '72000');
+      expect(value('receipt-sale-cost-1'), isEmpty);
+      expect(t.takeException(), isNull);
+    },
+  );
+
   for (final width in [360, 1280]) {
     testWidgets(
       'Incoming invoice is branch-specific and posts only the final delivery once at $width',
@@ -83,7 +148,15 @@ void main() {
           await t.pumpAndSettle();
           await type(field('Quantity'), '5');
           await type(field('Lot number'), lot);
-          await type(key('receipt-cost-0'), '1000');
+          expect(key('receipt-cost-0'), findsNothing);
+          expect(key('pricing-unit-0'), findsNothing);
+          await tap(key('invoice-pricing-switch'));
+          await type(key('pricing-unit-0'), '1000');
+          await type(key('pricing-freight'), '100');
+          await type(key('pricing-customs'), '80');
+          await type(key('pricing-other-1'), '70');
+          await type(key('pricing-other-2'), '50');
+          expect(find.text('5,300 MNT'), findsOneWidget);
           await tap(key('save-incoming'));
         }
 
@@ -146,7 +219,13 @@ void main() {
         await type(field('Quantity'), '3');
         await type(key('receipt-sale-gross-0'), '3300');
         expect(value(key('receipt-sale-cost-0')), '3000');
-        expect(value(key('receipt-gross-0')), '1100');
+        expect(key('receipt-gross-0'), findsNothing);
+        expect(
+          t.widget<TextFormField>(key('pricing-unit-0')).initialValue,
+          '1000',
+        );
+        expect(find.text('1,100 MNT'), findsOneWidget);
+        expect(find.text('3,300 MNT'), findsOneWidget);
         expect(jsonEncode(w.book), initial);
         await tap(key('post-invoice'));
         expect(w.incomingPending, isEmpty);
@@ -154,11 +233,11 @@ void main() {
         expect(w.invoices.incoming(origin), hasLength(receiptCount + 1));
         final posted = w.invoices.incoming(origin, query: invoice).single;
         expect(posted.quantity, 3);
-        expect(posted.total, 3000);
+        expect(posted.total, 3300);
         final item = w.items.singleWhere((i) => i.lot == lot);
         expect(item.qty, 3);
-        expect(item.price, 1000);
-        expect(item.spec.salePrice, 3000);
+        expect(item.price, 1100);
+        expect(item.lotSaleNet, 3000);
         expect(w.invoices.incoming(Branch.centech, query: invoice), isEmpty);
         await w.pending;
         final afterRestart = create()..restore(saved!);

@@ -24,7 +24,12 @@ function Read-Probe([string]$mode) {
     $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $info = [Diagnostics.ProcessStartInfo]::new()
     $info.FileName = $exe
-    $info.Arguments = '-NoLogo -NoProfile -NonInteractive -STA -File "' + (Join-Path $workerRoot $worker) + '"'
+    # Match the app's invocation on Windows. Only the bundled worker source
+    # goes on the command line. Documents and settings stay in the environment.
+    foreach ($arg in '-NoLogo','-NoProfile','-NonInteractive','-WindowStyle','Hidden','-STA','-Command') {
+        $info.ArgumentList.Add($arg)
+    }
+    $info.ArgumentList.Add([IO.File]::ReadAllText((Join-Path $workerRoot $worker)))
     $info.UseShellExecute = $false
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true

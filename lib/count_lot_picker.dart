@@ -98,13 +98,13 @@ class _CountLotPickerState extends State<_CountLotPicker> {
         : w.locations.warehouseFor(w.branch, i.shelf);
     final shelf = i.shelf.isEmpty ? t('Unassigned', 'Оноогоогүй') : i.shelf;
     return Material(
-      color: active ? soft : white,
+      color: active ? soft : cardSurface,
       child: InkWell(
         key: ValueKey('choose-count-lot-${i.id}'),
         onTap: () => Navigator.pop(context, i),
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
-          decoration: const BoxDecoration(
+          decoration: BoxDecoration(
             border: Border(bottom: BorderSide(color: line)),
           ),
           child: Row(
@@ -215,7 +215,8 @@ class _CountLotPickerState extends State<_CountLotPicker> {
             enableSuggestions: false,
             onChanged: (_) => setState(() {}),
             decoration: InputDecoration(
-              hintText: t('Lot, expiry or shelf', 'Цуврал, хугацаа, тавиур'),
+              hintText:
+                  '${w.barcodeLotLabel}, ${t("expiry or shelf", "хугацаа, тавиур")}',
               prefixIcon: ProductScanButton(
                 key: const ValueKey('count-lot-picker-scan'),
                 w: w,

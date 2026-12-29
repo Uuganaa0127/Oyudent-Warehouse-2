@@ -753,6 +753,28 @@ void main() {
     },
   );
 
+  test('Receipt acknowledgements retain scalar IDs and reject conflicting or incorrect IDs without replay', () async {
+    final attempts = <Object>[
+      'invoice',
+      {'inInvoiceId': 'invoice'},
+      true,
+      'another',
+      {'in_invoice_id': 'invoice', 'id': 'another'},
+      false,
+    ];
+    final api = _api((_, path) {
+      expect(path, '/in-invoice/');
+      return _ok(attempts.removeAt(0));
+    });
+    for (final id in ['invoice', 'invoice', '']) {
+      expect((await api.saveReceipt(_branch, _receipt))['id'], id);
+    }
+    for (var i = 0; i < 3; i++) {
+      await expectLater(api.saveReceipt(_branch, _receipt), _unconfirmed);
+    }
+    expect(attempts, isEmpty);
+  });
+
   test('count history, submitted rows, review ownership and decisions use separate endpoints', () async {
     final decisions = <String>[];
     final api = _api((req, path) {

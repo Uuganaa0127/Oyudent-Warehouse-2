@@ -296,7 +296,13 @@ class _TransferState extends State<_TransferForm> {
               [i.spec.barcode, i.ref, i.lot].any((v) => v.toLowerCase() == q),
         )
         .toList();
-    final choices = exact.isEmpty ? rows : exact;
+    final byLot = exact.where((i) => i.lot.toLowerCase() == q).toList();
+    final choices =
+        byLot.isNotEmpty && exact.every((i) => i.spec == byLot.first.spec)
+        ? byLot
+        : exact.isEmpty
+        ? rows
+        : exact;
     if (choices.length == 1) {
       add(choices.single, scanned: true);
     } else {
@@ -393,8 +399,8 @@ class _TransferState extends State<_TransferForm> {
         SnackBar(
           content: Text(
             t(
-              'Transfer order $number created. Stock moves when it is shipped.',
-              '$number шилжүүлгийн захиалга үүслээ. Зарлага гаргахад үлдэгдэл шилжинэ.',
+              'Order $number saved. Open it in Transfers to dispatch.',
+              '$number захиалга хадгалагдлаа. Шилжүүлэг хэсгээс нээж зарлага гаргана уу.',
             ),
           ),
         ),
@@ -500,6 +506,7 @@ class _TransferState extends State<_TransferForm> {
       (products[item.product] ??= <String>{}).addAll([
         item.ref,
         item.spec.barcode,
+        item.lot,
         item.variant,
       ]);
     }
@@ -573,8 +580,8 @@ class _TransferState extends State<_TransferForm> {
               },
             ),
             hintText: t(
-              'Scan barcode, REF, product, lot',
-              'Баркод, REF, бараа, цуврал',
+              'Scan lot number, REF or product',
+              'Цувралын дугаар, REF, бараа',
             ),
             suffixIcon: query.isEmpty
                 ? null
@@ -618,13 +625,12 @@ class _TransferState extends State<_TransferForm> {
                   builder: (page) => ListView.separated(
                     controller: resultScroll,
                     itemCount: page.length,
-                    separatorBuilder: (_, _) =>
-                        const Divider(height: 1, color: line),
+                    separatorBuilder: (_, _) => Divider(height: 1, color: line),
                     itemBuilder: (c, index) {
                       final item = page[index];
                       final picked = cart[item.id]?.units ?? 0;
                       return Material(
-                        color: picked > 0 ? soft : white,
+                        color: picked > 0 ? soft : cardSurface,
                         borderRadius: radius(9),
                         child: InkWell(
                           key: ValueKey('transfer-add-${item.id}'),
@@ -653,7 +659,7 @@ class _TransferState extends State<_TransferForm> {
                                             weight: FontWeight.w700,
                                           ),
                                         gap(3),
-                                        const Icon(
+                                        Icon(
                                           Icons.add_circle_outline_rounded,
                                           color: indigo,
                                           size: 21,
@@ -688,7 +694,7 @@ class _TransferState extends State<_TransferForm> {
       padding: const EdgeInsets.all(11),
       margin: const EdgeInsets.only(bottom: 10),
       decoration: BoxDecoration(
-        color: white,
+        color: cardSurface,
         borderRadius: radius(12),
         border: Border.all(color: e.valid ? line : red),
       ),
@@ -700,7 +706,7 @@ class _TransferState extends State<_TransferForm> {
               Expanded(child: product(item)),
               IconButton(
                 key: ValueKey('transfer-remove-${item.id}'),
-                icon: const Icon(
+                icon: Icon(
                   Icons.delete_outline_rounded,
                   size: 20,
                   color: muted,
@@ -955,8 +961,8 @@ class _TransferState extends State<_TransferForm> {
         child: Text(
           w.connected
               ? t(
-                  'Create a pending order from ${w.branchName} to ${w.destination}. Stock moves when the order is shipped.',
-                  '${w.branchName} салбараас ${w.destination} салбарт хүлээгдэж буй захиалга үүсгэнэ. Зарлага гаргахад үлдэгдэл шилжинэ.',
+                  'Save the selected lots and expiry dates for ${w.branchName} to ${w.destination}. Review the order in Transfers before dispatch. Stock moves only when dispatched.',
+                  '${w.branchName} салбараас ${w.destination} салбарт илгээх цуврал, дуусах хугацааг хадгална. Зарлага гаргахын өмнө Шилжүүлэг хэсгээс шалгана уу. Илгээхэд үлдэгдэл шилжинэ.',
                 )
               : t(
                   'Confirm to deduct stock from ${w.branchName} and receive it at ${w.destination} in one invoice.',
@@ -1017,7 +1023,7 @@ class _TransferState extends State<_TransferForm> {
                   badge('× ${l.quantity}', indigo),
                 ],
               ),
-              const Divider(height: 26, color: line),
+              Divider(height: 26, color: line),
             ],
           ],
         ),
@@ -1071,7 +1077,7 @@ class _TransferState extends State<_TransferForm> {
                               weight: FontWeight.w700,
                             ),
                             gap(6),
-                            const Icon(
+                            Icon(
                               Icons.arrow_forward_rounded,
                               color: indigo,
                               size: 16,
@@ -1100,7 +1106,7 @@ class _TransferState extends State<_TransferForm> {
                 ],
               ),
             ),
-            const Divider(height: 1, color: line),
+            Divider(height: 1, color: line),
             if (restored && invoice == null)
               Padding(
                 padding: EdgeInsets.symmetric(horizontal: pad),
@@ -1127,7 +1133,7 @@ class _TransferState extends State<_TransferForm> {
                                     style: TextButton.styleFrom(
                                       backgroundColor: cartTab == tab
                                           ? soft
-                                          : white,
+                                          : cardSurface,
                                     ),
                                     onPressed: () {
                                       FocusScope.of(context).unfocus();
@@ -1150,7 +1156,7 @@ class _TransferState extends State<_TransferForm> {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           Expanded(child: picker()),
-                          const VerticalDivider(width: 35, color: line),
+                          VerticalDivider(width: 35, color: line),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1169,7 +1175,7 @@ class _TransferState extends State<_TransferForm> {
                       ),
               ),
             ),
-            const Divider(height: 1, color: line),
+            Divider(height: 1, color: line),
             if (warning.isNotEmpty)
               Padding(
                 padding: EdgeInsets.fromLTRB(pad, 7, pad, 0),

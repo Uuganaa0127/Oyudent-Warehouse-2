@@ -198,7 +198,7 @@ class _BrandLearningState extends State<BrandLearning> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Divider(height: 1, color: line),
+        Divider(height: 1, color: line),
         ListTile(
           dense: true,
           contentPadding: EdgeInsets.zero,

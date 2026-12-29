@@ -18,6 +18,7 @@ class CountEntry {
     this.observedLot,
     this.observedExpiry,
     this.netPrice,
+    this.grossPrice,
     this.originalNetPrice,
     required this.price,
     required this.minimum,
@@ -40,13 +41,18 @@ class CountEntry {
   // Keep receipt identity and unit cost immutable for freshness checks.
   // An empty observed date explicitly records a package without an expiry.
   final String? observedLot, observedExpiry;
-  final num? netPrice, originalNetPrice;
+  final num? netPrice, originalNetPrice, grossPrice;
+  bool get saleChanged =>
+      itemId != null && netPrice != null && netPrice != originalNetPrice;
+  num? get reportGross =>
+      grossPrice ??
+      (netPrice == null
+          ? null
+          : (netPrice! * (100 + vatPercent)).round() / 100);
   String get reportLot => observedLot ?? lot;
   String get reportExpiry => observedExpiry ?? receiptDay(expiry);
   bool get detailsChanged =>
-      observedLot != null ||
-      observedExpiry != null ||
-      (netPrice != null && netPrice != originalNetPrice && itemId != null);
+      observedLot != null || observedExpiry != null || saleChanged;
 
   // The count API accepts expiry on the stock line and notes per placement.
   // A price or lot discrepancy must never change which stock is counted.
@@ -60,6 +66,11 @@ class CountEntry {
   final DateTime time;
   final int price, minimum, before, previousMinimum, movements, quantity;
   int get delta => quantity - before;
+  bool get changed =>
+      delta != 0 ||
+      shelfChanged ||
+      detailsChanged ||
+      minimum != previousMinimum;
   CountEntry.fromJson(Map<String, dynamic> j)
     : this(
         id: j['id'],
@@ -75,6 +86,7 @@ class CountEntry {
         observedLot: j['observedLot'],
         observedExpiry: j['observedExpiry'],
         netPrice: j['netPrice'],
+        grossPrice: j['grossPrice'],
         originalNetPrice: j['originalNetPrice'],
         expiry: j['expiry'] == null ? null : DateTime.parse(j['expiry']),
         time: DateTime.parse(j['time']),
@@ -101,6 +113,7 @@ class CountEntry {
     if (observedLot != null) 'observedLot': observedLot,
     if (observedExpiry != null) 'observedExpiry': observedExpiry,
     if (netPrice != null) 'netPrice': netPrice,
+    if (grossPrice != null) 'grossPrice': grossPrice,
     if (originalNetPrice != null) 'originalNetPrice': originalNetPrice,
     'expiry': expiry?.toIso8601String(),
     'time': time.toIso8601String(),
@@ -162,13 +175,59 @@ class CountBatches {
       _requests.where((r) => r.branch == b && r.approved != null).toList();
   Iterable<String> get reservedLots sync* {
     for (final b in Branch.values) {
-      for (final e in _drafts[b]!) {
+      for (final e in [..._drafts[b]!, ...?pending(b)?.entries]) {
         yield e.lot;
-      }
-      for (final e in pending(b)?.entries ?? const <CountEntry>[]) {
-        yield e.lot;
+        if (e.observedLot != null) yield e.reportLot;
       }
     }
+  }
+
+  // A receipt split over shelves has one barcode. Use the same proposal
+  // across its balances while keeping the original lot for approval checks.
+  String defaultLot(Workspace w, Item? item) {
+    if (item == null) return w.book.nextLot(reservedLots);
+    if (item.lot.isNotEmpty) return item.lot;
+    final source = w.remote;
+    final stock = source?.stockId(item);
+    if (source != null) {
+      final row = source.stockData(item);
+      // Some old servers omit the lot altogether. Do not turn a quantity
+      // count into a receipt edit when the original lot is unknown.
+      if (!const [
+            'batch_number',
+            'batchNumber',
+            'lot_number',
+            'lotNumber',
+            'lot_no',
+            'lot',
+          ].any(row.containsKey) &&
+          receiptLinks(row).isEmpty) {
+        return '';
+      }
+    }
+    final proposed = {
+      for (final e in _drafts[w.branch]!)
+        if (e.variantId == item.spec.id &&
+            e.itemId != null &&
+            e.lot.isEmpty &&
+            e.reportLot.isNotEmpty)
+          e.itemId!: e.reportLot,
+    };
+    if (proposed.isNotEmpty) {
+      for (final other in w.items) {
+        final code = proposed[other.id];
+        if (code != null &&
+            other.spec == item.spec &&
+            other.lot.isEmpty &&
+            (source == null ||
+                (stock != '' && source.stockId(other) == stock))) {
+          return code;
+        }
+      }
+    }
+    return source == null
+        ? w.book.nextLot(reservedLots)
+        : w.book.lotForStock(source.scope, source.stockId(item), reservedLots);
   }
 
   CountBatches.fromJson(Map<String, dynamic> j) {
@@ -189,6 +248,64 @@ class CountBatches {
 
   void remove(Branch b, String id) =>
       _drafts[b]!.removeWhere((e) => e.id == id);
+
+  // Remove the accepted snapshot in one pass. Preserve any replacement
+  // recorded while the server was handling this session.
+  void acknowledge(Branch branch, List<CountEntry> snapshot) {
+    final sent = snapshot.toSet();
+    _drafts[branch]!.removeWhere(sent.contains);
+  }
+
+  /// The detail endpoint can return rows in a different order. Match by
+  /// stock ID so a duplicate row cannot stand in for an omitted product.
+  static bool matchesReport(
+    List<WarehouseApiRow> sent,
+    List<WarehouseApiRow> received,
+    String branch,
+  ) {
+    if (sent.isEmpty || sent.length != received.length) return false;
+    final remaining = {for (final row in sent) row['stock_id'].toString(): row};
+    for (final row in received) {
+      final original = remaining.remove(row['stock_id']?.toString());
+      if (original == null ||
+          original['counted'] != num.tryParse('${row["counted"]}') ||
+          original['expected'] != num.tryParse('${row["expected"]}') ||
+          (original['note'] ?? '') != (row['note'] ?? '') ||
+          (original['expiration_date'] ?? '') !=
+              (row['expiration_date'] ?? '') ||
+          !_samePlacements(original['placements'], row['placements']) ||
+          _CountChange.read(original, branch)?.header !=
+              _CountChange.read(row, branch)?.header) {
+        return false;
+      }
+    }
+    return remaining.isEmpty;
+  }
+
+  // Go returns decimal quantities as strings, fills in shelf names and
+  // can reorder placements. Compare by location ID and ignore display names.
+  static bool _samePlacements(Object? sent, Object? received) {
+    if (sent == null) return received == null;
+    if (sent is! List || received is! List || sent.length != received.length) {
+      return false;
+    }
+    final expected = <String, Map>{};
+    for (final item in sent) {
+      if (item is! Map) return false;
+      expected[item['location_id']?.toString() ?? ''] = item;
+    }
+    for (final item in received) {
+      if (item is! Map) return false;
+      final original = expected.remove(item['location_id']?.toString() ?? '');
+      if (original == null ||
+          original['expected'] != num.tryParse('${item["expected"]}') ||
+          original['counted'] != num.tryParse('${item["counted"]}') ||
+          (original['note'] ?? '') != (item['note'] ?? '')) {
+        return false;
+      }
+    }
+    return expected.isEmpty;
+  }
 
   void stage(Workspace w, CountEntry entry) {
     final b = w.branch;
@@ -237,6 +354,58 @@ class CountBatches {
   void approve(Workspace w) => _review(w, true);
   void reject(Workspace w) => _review(w, false);
 
+  // Demo balances have no server stock ID. A correction must cover every
+  // shelf of the same branch, variant and original lot, without merging lots.
+  void _validateDemoChanges(Workspace w, List<CountEntry> entries) {
+    final changes = {
+      for (final e in entries)
+        if (e.itemId != null && e.detailsChanged)
+          (e.variantId, Locations._key(e.lot)): e,
+    };
+    if (changes.isEmpty) return;
+    final staged = {for (final e in entries) e.itemId: e};
+    final occupied = {
+      for (final i in w.items) (Locations._key(i.ref), Locations._key(i.lot)),
+      for (final e in entries)
+        if (e.itemId == null) (Locations._key(e.ref), Locations._key(e.lot)),
+    };
+    for (final e in changes.values) {
+      if (!Locations.same(e.lot, e.reportLot) &&
+          !occupied.add((Locations._key(e.ref), Locations._key(e.reportLot)))) {
+        throw StateError(
+          w.t('This lot already exists.', 'Цуврал бүртгэлтэй байна.'),
+        );
+      }
+    }
+    bool matches(CountEntry? e, CountEntry change) =>
+        e != null &&
+        e.reportLot == change.reportLot &&
+        e.reportExpiry == change.reportExpiry &&
+        e.netPrice == change.netPrice;
+    for (final i in w.items) {
+      final change = changes[(i.spec.id, Locations._key(i.lot))];
+      if (change != null && !matches(staged[i.id], change)) {
+        throw StateError(
+          w.t(
+            'Count all shelves with the same lot number, expiry and sale price.',
+            'Бүх тавиурыг ижил цувралын дугаар, хугацаа, борлуулах үнээр тоолно уу.',
+          ),
+        );
+      }
+    }
+    for (final e in entries) {
+      if (e.itemId == null &&
+          changes.containsKey((e.variantId, Locations._key(e.lot)))) {
+        throw StateError(
+          w.t(
+            'Approve the lot correction before adding a new shelf for this lot.',
+            'Цувралын засварыг баталсны дараа шинэ тавиур нэмнэ үү.',
+          ),
+        );
+      }
+    }
+  }
+
   void _review(Workspace w, bool approve) {
     if (w.connected) {
       throw StateError('Connected counts must be reviewed in Oyudent.');
@@ -252,6 +421,7 @@ class CountBatches {
       // Preflight every row before the first mutation. No asynchronous work
       // can intervene between these checks and the stock writes.
       _validate(w, request.entries);
+      _validateDemoChanges(w, request.entries);
       final book = w.book;
       for (final e in request.entries) {
         final row = e.itemId == null
@@ -267,6 +437,16 @@ class CountBatches {
               )
             : book.item(e.itemId!);
         if (e.shelfChanged) book.setShelf(row, e.shelf);
+        if (e.itemId != null && e.detailsChanged) {
+          book.correctCountDetails(
+            row,
+            lot: e.reportLot,
+            expiry: e.observedExpiry == null
+                ? row.expiry
+                : _invoiceDay(e.reportExpiry),
+            saleNet: e.netPrice != e.originalNetPrice ? e.netPrice : null,
+          );
+        }
         if (row.minimum != e.minimum) book.setMinimum(row, e.minimum);
         book.apply(
           itemId: row.id,
@@ -299,9 +479,12 @@ class CountBatches {
 
   /// Oyudent accepts one balance per stock ID. A split lot must be counted
   /// on every shelf before sending its combined quantity for approval.
-  List<WarehouseApiRow> serverRows(Workspace w) {
+  List<WarehouseApiRow> serverRows(
+    Workspace w, {
+    List<CountEntry>? corrections,
+  }) {
     final source = w.remote;
-    final entries = draft(w.branch);
+    final entries = corrections ?? draft(w.branch);
     if (!w.connected ||
         source == null ||
         source.branch != w.branch ||
@@ -360,29 +543,44 @@ class CountBatches {
             e.expiry != first.expiry ||
             e.reportExpiry != first.reportExpiry ||
             e.reportLot != first.reportLot ||
+            e.saleChanged != first.saleChanged ||
+            (e.saleChanged &&
+                (e.netPrice != first.netPrice ||
+                    e.reportGross != first.reportGross)) ||
             e.variantId != first.variantId ||
             e.lot != first.lot,
       )) {
         throw StateError(
           w.t(
-            'Use the same lot number and expiry for all shelves of this stock.',
-            'Энэ цувралын дугаар болон хугацааг бүх тавиур дээр ижил оруулна уу.',
+            'Use the same lot number, expiry and sale price on every shelf of this stock.',
+            'Цувралын дугаар, дуусах хугацаа, зарах үнийг бүх тавиур дээр ижил оруулна уу.',
           ),
         );
       }
 
-      // Expected quantities belong to the original locations, even when
-      // the whole lot was found on another shelf. A location first seen in
-      // this count starts at zero. Only approval changes the placements.
-      final placements = <String, WarehouseApiRow>{};
-      WarehouseApiRow placement(String id) => placements.putIfAbsent(
-        id,
-        () => {
-          'location_id': id.isEmpty ? null : id,
-          'expected': 0,
-          'counted': 0,
-        },
-      );
+      // The count handler locks existing stock_location rows. An empty
+      // destination has no row and would cause a stale-count rejection.
+      // Count at the original address and carry the requested move in
+      // the report so another reviewer can apply it after approval.
+      String? proposal;
+      if (first.detailsChanged) {
+        try {
+          proposal = _CountChange.propose(
+            source,
+            items[first.itemId]!,
+            first,
+          ).header;
+        } on FormatException {
+          throw StateError(
+            w.t(
+              'Check the received lot, warehouse, date and sale price before submitting.',
+              'Илгээхийн өмнө орлогын цуврал, агуулах, хугацаа болон үнийг шалгана уу.',
+            ),
+          );
+        }
+      }
+      final placements = <WarehouseApiRow>[];
+      final moves = <WarehouseApiRow>[];
       final sources = <String>{}, destinations = <String>{};
       for (final line in lines) {
         final original = source.locationIdForItem(items[line.itemId]!);
@@ -397,17 +595,46 @@ class CountBatches {
             ),
           );
         }
-        placement(original)['expected'] = line.before;
-        final destination = placement(target);
-        destination['counted'] = line.quantity;
-        if (line.reportNote.isNotEmpty) destination['note'] = line.reportNote;
+        if (line.shelfChanged && line.quantity > 0) {
+          moves.add({
+            'from': original,
+            'to': target,
+            'shelf': line.shelf,
+            'quantity': line.quantity,
+          });
+        }
+        if (line.note.trim().startsWith(_CountChange.reserved)) {
+          throw StateError(
+            w.t(
+              'Remove the reserved W2-LOT/ prefix from your note.',
+              'Тайлбарын эхнээс W2-LOT/ угтварыг хасна уу.',
+            ),
+          );
+        }
+        final note = [
+          if (identical(line, first) && proposal != null) proposal,
+          if (line.reportNote.isNotEmpty) line.reportNote,
+        ].join('\n');
+        placements.add({
+          'location_id': original.isEmpty ? null : original,
+          'expected': line.before,
+          'counted': line.quantity,
+          if (note.isNotEmpty) 'note': note,
+        });
       }
       final at = lines
           .map((e) => e.time)
           .reduce((a, b) => a.isAfter(b) ? a : b);
       result.add({
         'stock_id': group.key,
-        'placements': placements.values.toList(),
+        'placements': placements,
+        if (moves.isNotEmpty)
+          'note': _CountShelfMove.encode(
+            source.scope,
+            group.key,
+            source.warehouseIdForItem(lot.first),
+            moves,
+          ),
         'expected': lines.fold<int>(0, (n, e) => n + e.before),
         'counted': lines.fold<int>(0, (n, e) => n + e.quantity),
         if (first.reportExpiry.isNotEmpty)
