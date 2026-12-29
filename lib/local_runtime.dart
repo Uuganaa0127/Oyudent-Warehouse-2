@@ -132,7 +132,7 @@ Future<LocalRuntime?> loadLocalAi() async {
       final file = File('${modelFolder.path}/$name');
       if (!await file.exists() || await file.length() == 0) return null;
     }
-    return LocalRuntime.installed(LocalRuntime.home);
+    return await LocalRuntime.installed(LocalRuntime.home);
   } on FormatException {
     return null;
   } on FileSystemException {
