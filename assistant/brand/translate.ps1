@@ -61,6 +61,15 @@ function Get-TextModels([string]$choice) {
     $found = @{}
     foreach ($profile in $profiles) {
         if ($found[$profile.id]) { continue }
+        if ($env:OYUDENT_MANAGED_SERVER -and $profile.id -eq 'qwen') {
+            # Never let another matching GGUF shadow the verified download.
+            $path = Join-Path $neutral 'Qwen3-VL-4B\Qwen3VL-4B-Instruct-Q4_K_M.gguf'
+            if (Test-TextModel $path) {
+                @{id=$profile.id; name=$profile.name; path=$path}
+                $found[$profile.id] = $true
+            }
+            continue
+        }
         $cache = Join-Path $homeDir ('.cache\huggingface\hub\models--' + $profile.repo + '\snapshots')
         $folders = $roots
         if (Test-Path -LiteralPath $cache -PathType Container) {
@@ -86,53 +95,66 @@ function Get-ReaderProfile {
     $models = @(Get-TextModels $choice)
     if ($choice -eq 'auto' -and $env:OYUDENT_BRAND_GGUF) { $choice = $env:OYUDENT_BRAND_GGUF }
     $selected = $models | Where-Object { $choice -eq 'auto' -or $_.id -eq $choice } | Select-Object -First 1
-    $exe = if ($env:OYUDENT_BRAND_LLAMA_SERVER) { $env:OYUDENT_BRAND_LLAMA_SERVER } else {
+    $managed = $env:OYUDENT_MANAGED_SERVER -and ($selected.id -eq 'qwen' -or !$env:OYUDENT_BRAND_LLAMA_SERVER)
+    $exe = if ($managed) { $env:OYUDENT_MANAGED_SERVER }
+    elseif ($env:OYUDENT_BRAND_LLAMA_SERVER) { $env:OYUDENT_BRAND_LLAMA_SERVER } else {
         Join-Path $env:USERPROFILE '.unsloth\llama.cpp\build\bin\Release\llama-server.exe'
     }
     $summary = @{
         ready=$false; eligible=$false; gpu='No NVIDIA GPU detected'; reason='Requires RTX 3060 or better'
-        cpu=$cpu; exe=$exe; models=$models; model=$selected.path; name=$selected.name; id=$selected.id
+        cpu=$cpu; managed=$managed; exe=$exe; models=$models; model=$selected.path; name=$selected.name; id=$selected.id
         required=5200; runtime=((Test-LocalFile $exe) -and [IO.Path]::GetFileName($exe) -eq 'llama-server.exe')
     }
     if ($selected.id -eq 'qwen8b') { $summary.required = 7200 }
-    $smi = Join-Path $env:SystemRoot 'System32\nvidia-smi.exe'
-    if (!(Test-Path -LiteralPath $smi)) { return $summary }
-    $gpus = & $smi --query-gpu=name,memory.total,memory.free,uuid --format=csv,noheader,nounits 2>$null
-    if ($LASTEXITCODE -ne 0) { return $summary }
-    $index = -1
-    $requestedGpu = $env:OYUDENT_BRAND_GPU
-    if ($requestedGpu) { $summary.reason = 'Check OYUDENT_BRAND_GPU and the RTX 3060 minimum.' }
-    foreach ($gpu in $gpus) {
-        $index++
-        $v = $gpu -split '\s*,\s*'
-        if ($v.Count -ne 4) { continue }
-        if ($requestedGpu -and $requestedGpu -ne [string]$index -and $requestedGpu -ne $v[3]) { continue }
-        $summary.gpu = $v[0]
-        $summary.total = [int]$v[1]
-        $summary.free = [int]$v[2]
-        if ($v[0] -notmatch '\bRTX\s+(\d{2})(\d{2})\b' -or
-            [int]$Matches[1] -lt 30 -or [int]$Matches[2] -lt 60 -or [double]$v[1] -lt 5800) { continue }
+    if ($cpu) {
+        $env:CUDA_VISIBLE_DEVICES = '-1'
+        $summary.gpu = 'CPU'
         $summary.eligible = $true
-        $env:CUDA_VISIBLE_DEVICES = $v[3]
-        break
+        $summary.required = 0
+    } else {
+        $smi = Join-Path $env:SystemRoot 'System32\nvidia-smi.exe'
+        if (!(Test-Path -LiteralPath $smi)) { return $summary }
+        $gpus = & $smi --query-gpu=name,memory.total,memory.free,uuid --format=csv,noheader,nounits 2>$null
+        if ($LASTEXITCODE -ne 0) { return $summary }
+        $index = -1
+        $requestedGpu = $env:OYUDENT_BRAND_GPU
+        if ($requestedGpu) { $summary.reason = 'Check OYUDENT_BRAND_GPU and the RTX 3060 minimum.' }
+        foreach ($gpu in $gpus) {
+            $index++
+            $v = $gpu -split '\s*,\s*'
+            if ($v.Count -ne 4) { continue }
+            if ($requestedGpu -and $requestedGpu -ne [string]$index -and $requestedGpu -ne $v[3]) { continue }
+            $summary.gpu = $v[0]
+            $summary.total = [int]$v[1]
+            $summary.free = [int]$v[2]
+            if ($v[0] -notmatch '\bRTX\s+(\d{2})(\d{2})\b' -or
+                [int]$Matches[1] -lt 30 -or [int]$Matches[2] -lt 60 -or [double]$v[1] -lt 5800) { continue }
+            $summary.eligible = $true
+            $env:CUDA_VISIBLE_DEVICES = $v[3]
+            break
+        }
+        if (!$summary.eligible) { return $summary }
     }
-    if (!$summary.eligible) { return $summary }
     if (!$summary.runtime) {
-        $summary.reason = 'Set OYUDENT_BRAND_LLAMA_SERVER to a local llama-server.exe path.'
+        $summary.reason = 'Run local AI setup to install llama-server.exe.'
         return $summary
     }
     if (!$selected) {
         $summary.reason = 'Choose an installed model or select a local GGUF file.'
         return $summary
     }
-    $studio = Join-Path $env:USERPROFILE '.unsloth\studio\unsloth_studio\Lib\site-packages\torch\lib'
-    if (Test-Path -LiteralPath $studio) { $env:PATH = "$studio;$env:PATH" }
+    if (!$managed -and !$cpu) {
+        $studio = Join-Path $env:USERPROFILE '.unsloth\studio\unsloth_studio\Lib\site-packages\torch\lib'
+        if (Test-Path -LiteralPath $studio) { $env:PATH = "$studio;$env:PATH" }
+    }
     if (!$cpu -or $CheckOnly) {
-        $summary.reason = 'CUDA runtime unavailable'
+        $summary.reason = if ($cpu) { 'CPU runtime unavailable. Run local AI setup.' } else { 'CUDA runtime unavailable' }
         $before = $ErrorActionPreference
         try {
             $ErrorActionPreference = 'Continue'
-            $devices = & $summary.exe --list-devices 2>&1 | Out-String
+            $probe = if ($cpu) { '--version' } else { '--list-devices' }
+            $devices = & $summary.exe $probe 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 0) { return $summary }
         } finally { $ErrorActionPreference = $before }
         $summary.cuda = [bool]($devices -match 'CUDA0:.*RTX')
         if (!$cpu -and !$summary.cuda) { return $summary }
@@ -167,7 +189,7 @@ function Invoke-Translation($profile,$messages) {
     $handler.UseProxy = $false
     $handler.AllowAutoRedirect = $false
     $http = [Net.Http.HttpClient]::new($handler)
-    $http.Timeout = [TimeSpan]::FromSeconds(90)
+    $http.Timeout = if ($profile.cpu) { [TimeSpan]::FromSeconds(360) } else { [TimeSpan]::FromSeconds(90) }
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
     $listener.Start()
     $port = $listener.LocalEndpoint.Port
@@ -179,9 +201,9 @@ function Invoke-Translation($profile,$messages) {
         '--no-webui','--no-warmup','--log-disable','--parallel','1','--ctx-size','6144',
         '--reasoning','off',
         '--model',('"' + $profile.model + '"'))
+    if ($profile.managed) { $options += '--no-mmproj' }
     if ($profile.cpu) {
-        $env:CUDA_VISIBLE_DEVICES = '-1'
-        $options += @('--device','none','--n-gpu-layers','0','--threads','6')
+        $options += @('--device','none','--n-gpu-layers','0','--threads','6','--timeout','360')
     } else {
         $options += @('--device','CUDA0','--n-gpu-layers','99')
     }
@@ -190,13 +212,14 @@ function Invoke-Translation($profile,$messages) {
         $server = Start-Process -FilePath $profile.exe -ArgumentList $options -WindowStyle Hidden -PassThru
         $watch = [Diagnostics.Stopwatch]::StartNew()
         while ($true) {
-            if ($server.HasExited -or $watch.Elapsed.TotalSeconds -gt 50) { throw 'Model unavailable.' }
+            if ($server.HasExited -or $watch.Elapsed.TotalSeconds -gt 120) { throw 'Model unavailable.' }
+            $poll = [Threading.CancellationTokenSource]::new(2000)
             try {
-                $response = $http.GetAsync("$hostUrl/health").GetAwaiter().GetResult()
+                $response = $http.GetAsync("$hostUrl/health",$poll.Token).GetAwaiter().GetResult()
                 $ok = $response.IsSuccessStatusCode
                 $response.Dispose()
                 if ($ok) { break }
-            } catch {}
+            } catch {} finally { $poll.Dispose() }
             Start-Sleep -Milliseconds 250
         }
 

@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as raster;
 
+import 'local_runtime.dart';
 import 'qwen_download.dart' show fetchWeight;
 
 part 'brand_reader_memory.dart';
@@ -460,8 +461,10 @@ Future<String> _node(Directory helpers) async {
 
 /// Checks local files and GPU readiness without loading a model. The same
 /// worker resolves paths for the status panel and the actual translation.
-Future<Map<String, dynamic>> brandModelStatus(String model) =>
-    _invoke('translate.ps1', const [], model: model, probe: true);
+Future<Map<String, dynamic>> brandModelStatus(
+  String model, {
+  LocalRuntime? engine,
+}) => _invoke('translate.ps1', const [], model: model, probe: true, engine: engine);
 
 /// Choosing a GGUF only stores a reference. Never copy, delete, install or
 /// modify a model. The absolute path is passed as data, never a shell command.
@@ -517,6 +520,7 @@ Future<_Row> _invoke(
   Object data, {
   String model = 'auto',
   bool probe = false,
+  LocalRuntime? engine,
 }) async {
   if (!brandSearchAvailable) throw const FormatException(_unsupported);
   final translation = script == 'translate.ps1';
@@ -555,6 +559,7 @@ Future<_Row> _invoke(
       workingDirectory: helpers.path,
       environment: translation
           ? {
+              ...?(engine ?? LocalRuntime.active)?.environment,
               'OYUDENT_READER_MODEL': model,
               'OYUDENT_TRANSLATE_JSON': input,
               'OYUDENT_BRAND_PROBE': probe ? '1' : '0',
@@ -570,7 +575,7 @@ Future<_Row> _invoke(
         seconds: probe
             ? 20
             : translation
-            ? 230
+            ? 900
             : 65,
       ),
     );

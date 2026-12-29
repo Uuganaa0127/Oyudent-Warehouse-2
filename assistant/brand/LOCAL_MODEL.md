@@ -6,7 +6,7 @@ Open **Add with AI** and turn on **Product AI**. The product translator has its 
 
 On supported RTX 3060 or better systems, GPU mode needs 5,200 MiB free for Qwen3 4B or 7,200 MiB for Qwen3 8B. If another program is using the GPU, select **CPU**. CPU translation may take a minute or more. Check both languages, names, amounts and warnings before approving a translation.
 
-No previous Warehouse application needs to run. The default runtime is llama-server.exe under %USERPROFILE%\.unsloth\llama.cpp\build\bin\Release. Portable Qwen model filenames are Qwen3-4B-Instruct-2507-Q4_K_M.gguf and Qwen3-8B-Q4_K_M.gguf. Warehouse checks the original model digest before loading a detected portable model.
+In the Windows app, choose **Install and enable AI** in **Add with AI** or **Receipts**. Warehouse downloads and verifies Qwen3-VL 4B, its vision projector and a private copy of llama.cpp. Setup selects NVIDIA CUDA or CPU and enables both product translation and invoice reading. No previous Warehouse application needs to run. Existing Unsloth installations remain available as a fallback when there is no managed runtime. Portable Qwen model filenames are Qwen3-4B-Instruct-2507-Q4_K_M.gguf and Qwen3-8B-Q4_K_M.gguf. Warehouse checks the original model digest before loading a detected portable model.
 
 ## Use an existing text model in place
 

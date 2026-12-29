@@ -8,66 +8,90 @@ bool get canDownloadWeights =>
 
 // Pin both parts of the same published model. The server only sees a fixed
 // model URL. No invoice, catalog data or API credentials are sent.
-const _files = {
+const modelFiles = {
   'Qwen3VL-4B-Instruct-Q4_K_M.gguf':
       '66358cb18bb6b3b1b6675aa412c7a88ef01d228f481184d13668e5201c730a0a',
   'mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf':
       '30ba2c7dd3127a4561b6cba9d13d0f711c91bdb38742e2f56d73c8cb596bd06d',
 };
 
-class QwenDownload {
+typedef DownloadProgress = void Function(String name, int received);
+
+Directory get modelFolder {
+  final profile = Platform.environment['USERPROFILE'];
+  if (profile == null || profile.isEmpty) throw const FormatException('profile');
+  return Directory('$profile/Oyudent-AI/Models/Qwen3-VL-4B');
+}
+
+class SetupDownloads {
   final _client = HttpClient()..connectionTimeout = const Duration(seconds: 25);
   bool cancelled = false;
+
+  void close() => _client.close(force: true);
+
   void cancel() {
     cancelled = true;
-    _client.close(force: true);
+    close();
   }
 
-  Future<void> run(
-    void Function(String name, int step, int received) progress,
-  ) async {
-    final folder = Directory(
-      '${Platform.environment['USERPROFILE']}/Oyudent-AI/Models/Qwen3-VL-4B',
-    );
-    await folder.create(recursive: true);
-    try {
-      for (final (i, part) in _files.entries.indexed) {
-        if (cancelled) return;
-        progress(part.key, i + 1, 0);
-        await fetchWeight(
-          file: File('${folder.path}/${part.key}'),
-          digest: part.value,
-          cancelled: () => cancelled,
-          load: () async {
-            final uri = Uri.https(
-              'huggingface.co',
-              '/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/main/${part.key}',
-            );
-            final request = await _client.getUrl(uri);
-            final response = await request.close().timeout(
-              const Duration(seconds: 60),
-            );
-            if (response.statusCode != HttpStatus.ok ||
-                response.redirects.any(
-                  (r) => r.location.hasScheme && r.location.scheme != 'https',
-                )) {
-              throw const HttpException('Download unavailable');
-            }
-            var received = 0, last = 0;
-            return response.timeout(const Duration(seconds: 60)).map((chunk) {
-              received += chunk.length;
-              if (received > 3000000000) throw const FormatException('size');
-              if (received - last >= 2000000) {
-                last = received;
-                progress(part.key, i + 1, received);
-              }
-              return chunk;
-            });
-          },
+  void check() {
+    if (cancelled) throw const FormatException('cancelled');
+  }
+
+  Future<void> download({
+    required Uri uri,
+    required File file,
+    required String digest,
+    required int limit,
+    required DownloadProgress progress,
+  }) async {
+    check();
+    final name = file.uri.pathSegments.last;
+    progress(name, 0);
+    await file.parent.create(recursive: true);
+    await fetchWeight(
+      file: file,
+      digest: digest,
+      cancelled: () => cancelled,
+      load: () async {
+        check();
+        final request = await _client.getUrl(uri);
+        final response = await request.close().timeout(
+          const Duration(seconds: 60),
         );
-      }
-    } finally {
-      _client.close(force: true);
+        if (response.statusCode != HttpStatus.ok ||
+            response.redirects.any(
+              (r) => r.location.hasScheme && r.location.scheme != 'https',
+            )) {
+          throw const HttpException('Download unavailable');
+        }
+        var received = 0, last = 0;
+        return response.timeout(const Duration(seconds: 60)).map((chunk) {
+          received += chunk.length;
+          if (received > limit) throw const FormatException('size');
+          if (received - last >= 2000000) {
+            last = received;
+            progress(name, received);
+          }
+          return chunk;
+        });
+      },
+    );
+    check();
+  }
+
+  Future<void> models(DownloadProgress progress) async {
+    for (final part in modelFiles.entries) {
+      await download(
+        uri: Uri.https(
+          'huggingface.co',
+          '/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/main/${part.key}',
+        ),
+        file: File('${modelFolder.path}/${part.key}'),
+        digest: part.value,
+        limit: 3000000000,
+        progress: progress,
+      );
     }
   }
 }

@@ -124,14 +124,14 @@ class _BrandModelControlsState extends State<BrandModelControls> {
     }
     if (d['eligible'] != true) {
       return t(
-        'Requires NVIDIA RTX 3060 or better.',
-        'NVIDIA RTX 3060 эсвэл түүнээс дээш карт шаардлагатай.',
+        'Choose CPU or run local AI setup to check the GPU.',
+        'CPU сонгох эсвэл дотоод AI суулгаж GPU-г шалгана уу.',
       );
     }
     if (d['runtime'] != true) {
       return t(
-        'llama-server.exe is missing. Install a local llama.cpp runtime.',
-        'llama-server.exe олдсонгүй. llama.cpp суулгана уу.',
+        'Choose Install and enable AI to set up the runtime.',
+        'AI суулгаж асаах товчийг дарна уу.',
       );
     }
     if (d['ready'] != true) {

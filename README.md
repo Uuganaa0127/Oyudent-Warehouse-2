@@ -1,6 +1,15 @@
-# Oyudent Warehouse 0.4.21
+# Oyudent Warehouse 0.4.22
 
 One Flutter application serves Oyudent and Centech. Login, inventory, product registration, Add with AI, receipts, transfers, stock counts, reference data and warehouse maps share the same screens.
+
+## Windows AI setup in 0.4.22
+
+1. Open the Windows x64 EXE and sign in to the profile you will use.
+2. Open **Receipts** or **Add with AI** and click **Install and enable AI** (**AI суулгаж асаах**).
+3. Keep Warehouse open. The first setup downloads about 3–4 GB. Allow at least 6 GB of free disk space. On an RTX 3060, close other GPU applications to free 5,200 MiB of video memory. The setup tries CPU if CUDA is unavailable or the GPU test fails.
+4. Check for **AI ready · NVIDIA CUDA** or **AI ready · CPU**. Warehouse checks the product translator and runs an invoice recognition test using a generated image. Review invoice lines and translations before saving.
+
+Warehouse enables Qwen3-VL 4B for both invoice reading and product translation on this profile. It starts the local server when needed. No Python, Unsloth Studio, manual model placement or separate CUDA toolkit installation is required. The NVIDIA driver must already work for GPU mode. You can select an existing custom model again after setup. **Check or repair AI** verifies installed files and runs the tests again. If an existing model has a conflicting checksum, the app leaves it untouched. Move that file out of the model folder before retrying.
 
 ## Changes in 0.4.21
 
@@ -137,7 +146,7 @@ Open **Receipts → New receipt** to read a photo or PDF and compare the invoice
 
 Local AI is off by default. On a supported PC, turn on the invoice model in Receipts. Product AI has a separate switch. Read photo / PDF accepts JPEG, PNG and unlocked PDF files up to 32 MB and eight pages. This runs on the PC. The model may misread or omit lines. Compare the suggestions with the original, including units, currency and invoice totals. Review text displays the extraction and the separate Windows OCR text when available. Do not post until every row is accounted for.
 
-The Windows app checks for an RTX 3060 or newer 60-class or higher card, at least 5.2 GB of free video memory and the Unsloth llama.cpp runtime. Auto prefers a locally installed Qwen3-VL 4B Instruct Q4 with its vision projector, then Gemma 4 E2B Q4. Qwen3-VL 4B > Set up Qwen3-VL 4B offers a separate download of about 3 GB from Qwen on Hugging Face. Both files are verified before use. They go in %USERPROFILE%/Oyudent-AI/Models/Qwen3-VL-4B. The package does not include model weights, Unsloth or Python.
+The app downloads pinned llama.cpp b13677 Windows x64 binaries from GitHub and Qwen3-VL 4B Instruct Q4_K_M with the Q8 vision projector from Qwen on Hugging Face. It checks the SHA-256 digests before use. The runtime stays under %LOCALAPPDATA%/Oyudent/Warehouse/ai and the model under %USERPROFILE%/Oyudent-AI/Models/Qwen3-VL-4B. Setup does not change the system PATH. OCR and manual entry remain available.
 
 If the model is off or unavailable, Windows OCR can still read text. The review compares independently readable invoice lines with AI output. Check flagged rows against the original document and correct them before confirming. Other formats may need manual edits. Phones, tablets and browsers without the Windows runtime use manual entry or pasted text. Device data stays local.
 
@@ -152,13 +161,13 @@ VM9-A2-12 | Ceramic powder | 8 | A974 | 2028-08-20 | 28000 MNT
 
 The packaged EXE includes the assistant scripts, Node.js and the Visual C++ runtime. It extracts to a versioned directory under `%LOCALAPPDATA%\Oyudent\WarehouseFlutter` on first launch. The reader uses Windows PowerShell and WinRT OCR. Optional translation and invoice models stay on the device.
 
-## GPU learning on Windows
+## Local invoice learning on Windows
 
-Turn on Local AI, then GPU learning. This option requires the CUDA build of PyTorch in Unsloth Studio. OY_TRAIN_PYTHON can point to a compatible Python executable. The app checks the GPU at startup. If hardware checks fail, GPU functions stay off. OCR and manual matching remain available when supported.
+Turn on **Local AI**, then **Invoice matching** to opt in. A built-in CPU matcher works without Python. A compatible existing CUDA PyTorch installation can accelerate it. OY_TRAIN_PYTHON can point to a compatible Python executable.
 
 After reviewing the extracted product lines, select Learn reviewed matches, or post a reviewed receipt while learning is enabled. The app keeps up to 256 distinct supplier product names and codes with the selected variant ID. Later confirmations replace earlier mappings. Only structured rows with a selected variant and no pending disagreement qualify.
 
-The local Python worker trains a small kernel classifier on the GPU from text features. Qwen and Gemma remain unchanged. For an unrecognized line, the app offers a learned suggestion when scores are sufficiently distinct. Select the suggestion to use it. The model never posts stock. History shows saved matches, Train now retrains and Swap with previous model reverses a training update. When enough examples exist, the display compares the trained matcher and nearest text similarity on held-out examples. Small samples cannot establish real-world accuracy. Turning learning off stops training and suggestions and keeps the local history. Reset demo removes local training data along with both branches.
+The local matcher learns a small kernel classifier from text features. Qwen and Gemma remain unchanged. For an unrecognized line, the app offers a learned suggestion when scores are sufficiently distinct. Select the suggestion to use it. The model never posts stock. History shows saved matches, Train now retrains and Swap with previous model reverses a training update. When enough examples exist, the display compares the trained matcher and nearest text similarity on held-out examples. Small samples cannot establish real-world accuracy. Turning learning off stops training and suggestions and keeps the local history. Reset demo removes local training data along with both branches.
 
 
 ## Data and tests

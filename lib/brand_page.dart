@@ -846,19 +846,34 @@ class _BrandAssistantState extends State<_BrandAssistant> {
   Widget modelTools() => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      BrandModelControls(
-        key: const ValueKey('product-model-controls'),
-        mn: w.mn,
-        enabled: w.productAI,
-        model: w.productModel,
-        disabled: !idle,
-        onChanged: (enabled, model) {
-          setState(() {
-            w.productAI = enabled;
-            w.productModel = model;
-          });
-          w.commit();
-        },
+      if (canDownloadWeights)
+        _AiSetupPanel(
+          w,
+          disabled: !idle,
+          changed: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      gap(8),
+      ListenableBuilder(
+        listenable: w,
+        builder: (context, _) => KeyedSubtree(
+          key: ObjectKey(w.engine),
+          child: BrandModelControls(
+            key: const ValueKey('product-model-controls'),
+            mn: w.mn,
+            enabled: w.productAI,
+            model: w.productModel,
+            disabled: !idle,
+            onChanged: (enabled, model) {
+              setState(() {
+                w.productAI = enabled;
+                w.productModel = model;
+              });
+              w.commit();
+            },
+          ),
+        ),
       ),
       gap(14),
       Panel(

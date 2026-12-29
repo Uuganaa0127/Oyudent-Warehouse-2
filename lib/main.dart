@@ -40,6 +40,8 @@ import 'invoice_reader.dart';
 import 'brand_reader.dart';
 import 'brand_models.dart';
 import 'product_export.dart';
+import 'ai_setup.dart';
+import 'local_runtime.dart';
 import 'qwen_download.dart';
 import 'learning.dart';
 import 'receipt_draft.dart';
@@ -81,6 +83,7 @@ part 'shared_inbox.dart';
 part 'brand_page.dart';
 part 'product_queue.dart';
 part 'brand_learning.dart';
+part 'ai_setup_panel.dart';
 part 'local_drafts.dart';
 part 'references.dart';
 
@@ -504,17 +507,29 @@ class Workspace extends ChangeNotifier {
   Hardware hardware;
   MatchLearning learning = MatchLearning();
   bool checking = false;
-  bool get readerActive => localAI && hardware.reader;
-  bool get trainingActive =>
-      readerActive && hardware.trainer && learning.enabled;
+  LocalRuntime? get engine => LocalRuntime.active;
+  bool get readerAvailable => hardware.reader || engine?.cpu == true;
+  bool get readerActive => localAI && readerAvailable;
+  bool get trainingActive => readerActive && learning.enabled;
+
+  void enableLocalAi(LocalRuntime runtime) {
+    LocalRuntime.active = runtime;
+    localAI = true;
+    readerModel = 'qwen';
+    productAI = true;
+    productModel = runtime.model;
+    commit();
+  }
+
   Future<void> refreshHardware() async {
     if (checking) return;
     checking = true;
     notifyListeners();
     hardware = await checkHardware();
+    LocalRuntime.active = await loadLocalAi();
     checking = false;
-    if (!hardware.reader) localAI = false;
-    if (!readerActive || !hardware.trainer) learning.stop();
+    if (!readerAvailable) localAI = false;
+    if (!readerActive) learning.stop();
     notifyListeners();
   }
 
@@ -526,7 +541,7 @@ class Workspace extends ChangeNotifier {
   Future<void> trainMatcher() async {
     if (!trainingActive || learning.examples.isEmpty) return;
     final learner = learning;
-    final job = learner.train();
+    final job = learner.train(preferGpu: hardware.trainer);
     commit();
     await job;
     if (learner == learning) commit();

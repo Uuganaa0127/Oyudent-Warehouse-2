@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'local_runtime.dart';
+
 /// The model result is a draft. When available, retain the independent Windows
 /// OCR transcription so that the reviewer can reconcile discrepancies.
 typedef InvoiceRead = ({String text, String source, String raw});
@@ -158,10 +160,16 @@ Future<File> _helper() async {
   );
 }
 
+Future<bool> testInvoiceEngine(LocalRuntime engine) async {
+  final result = await _invoke('selftest', model: 'qwen', engine: engine);
+  return result['ready'] == true && result['cpu'] == engine.cpu;
+}
+
 Future<Map<String, dynamic>> _invoke(
   String mode, {
   String? filePath,
   required String model,
+  LocalRuntime? engine,
 }) async {
   try {
     // The selected document's name and content never enter this command.
@@ -180,6 +188,7 @@ Future<Map<String, dynamic>> _invoke(
         script,
       ],
       environment: {
+        ...?(engine ?? LocalRuntime.active)?.environment,
         'OYUDENT_READER_MODE': mode,
         'OYUDENT_READER_MODEL': model,
         'OYUDENT_READER_FILE': filePath ?? '',

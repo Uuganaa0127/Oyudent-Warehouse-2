@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'match_training.dart';
 import 'receipt_draft.dart';
 import 'stock.dart';
 
@@ -148,19 +149,14 @@ class MatchLearning {
     return changed;
   }
 
-  Future<void> train() async {
-    if (!enabled || examples.isEmpty || !windowsReader) return;
-    _process?.kill();
-    final job = ++_epoch;
-    busy = true;
-    failed = false;
+  Future<Map<String, dynamic>?> _trainOnGpu(
+    int job,
+    List<Set<int>> features,
+    List<int> labels,
+    int classes,
+  ) async {
+    Process? worker;
     try {
-      final rows = examples.keys.toList();
-      final classes = examples.values.toSet().toList();
-      final payload = {
-        'features': [for (final text in rows) _features(text).toList()],
-        'labels': [for (final id in examples.values) classes.indexOf(id)],
-      };
       final p = await Process.start(_python, [
         '-I',
         '-B',
@@ -168,14 +164,17 @@ class MatchLearning {
         'utf8',
         _worker.path,
       ]);
-      if (job != _epoch) {
-        p.kill();
-        return;
-      }
+      worker = p;
+      if (job != _epoch) return null;
       _process = p;
       final out = p.stdout.transform(utf8.decoder).join();
       final err = p.stderr.drain<void>();
-      p.stdin.write(jsonEncode(payload));
+      p.stdin.write(
+        jsonEncode({
+          'features': [for (final bits in features) bits.toList()],
+          'labels': labels,
+        }),
+      );
       await p.stdin.close();
       final rc = await p.exitCode.timeout(
         const Duration(seconds: 90),
@@ -184,14 +183,56 @@ class MatchLearning {
           return -1;
         },
       );
+      worker = null;
       await err;
       final response = await out;
-      if (job != _epoch) return;
-      if (rc != 0) throw const FormatException();
+      if (job != _epoch || rc != 0) return null;
       final result = jsonDecode(response) as Map<String, dynamic>;
-      if ((result['weights'] as List).length != rows.length) {
-        throw const FormatException();
+      final weights = result['weights'] as List;
+      if (result['tested'] is! int ||
+          result['correct'] is! int ||
+          result['baseline'] is! int ||
+          weights.length != features.length ||
+          weights.any(
+            (row) =>
+                row is! List ||
+                row.length != classes ||
+                row.any((v) => v is! num || !v.isFinite),
+          )) {
+        return null;
       }
+      return result;
+    } catch (_) {
+      // Python, PyTorch or the card can disappear after the readiness probe.
+      return null;
+    } finally {
+      worker?.kill();
+      if (job == _epoch) _process = null;
+    }
+  }
+
+  Future<void> train({bool preferGpu = true}) async {
+    if (!enabled ||
+        examples.isEmpty ||
+        !const bool.fromEnvironment('dart.library.io')) {
+      return;
+    }
+    _process?.kill();
+    _process = null;
+    final job = ++_epoch;
+    busy = true;
+    failed = false;
+    try {
+      final rows = examples.keys.toList();
+      final classes = examples.values.toSet().toList();
+      final features = rows.map(_features).toList();
+      final labels = examples.values.map(classes.indexOf).toList();
+      final accelerated = preferGpu && windowsReader
+          ? await _trainOnGpu(job, features, labels, classes.length)
+          : null;
+      if (job != _epoch) return;
+      final result = accelerated ?? await trainMatchesOnCpu(features, labels);
+      if (job != _epoch) return;
       previous = active;
       active = {
         ...result,
@@ -200,10 +241,7 @@ class MatchLearning {
         'when': DateTime.now().toIso8601String(),
       };
     } catch (_) {
-      if (job == _epoch) {
-        failed = true;
-        _process?.kill();
-      }
+      if (job == _epoch) failed = true;
     } finally {
       if (job == _epoch) {
         busy = false;
@@ -226,8 +264,7 @@ class MatchLearning {
     final predictions = List.filled(classes.length, 0.0);
     for (final (i, name) in rows.indexed) {
       final z = _features(name);
-      final overlap = x.intersection(z).length;
-      final k = overlap * overlap / (x.length * z.length);
+      final k = matchKernel(x, z);
       for (var j = 0; j < predictions.length; j++) {
         predictions[j] += (weights[i][j] as num).toDouble() * k;
       }
