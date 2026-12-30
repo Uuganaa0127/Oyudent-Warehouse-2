@@ -25,10 +25,15 @@ Future<http.StreamedResponse> _openAsset(
   Uri uri,
   int offset,
   bool Function() cancelled,
+  Set<String>? allowedHosts,
 ) async {
   for (var hop = 0; hop <= 5; hop++) {
     if (cancelled()) throw const FormatException('cancelled');
-    if (uri.scheme != 'https' || uri.host.isEmpty || uri.userInfo.isNotEmpty) {
+    if (uri.scheme != 'https' ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        (allowedHosts != null &&
+            (uri.port != 443 || !allowedHosts.contains(uri.host)))) {
       throw const FormatException('download');
     }
     final request = http.Request('GET', uri)
@@ -64,12 +69,19 @@ Stream<List<int>> downloadAiAsset({
   required int maxBytes,
   required bool Function() cancelled,
   required void Function(int bytes) progress,
+  Set<String>? allowedHosts,
 }) async* {
   int received = 0, reported = 0;
   int? total;
   for (var attempt = 0; ; attempt++) {
     try {
-      final reply = await _openAsset(client, uri, received, cancelled);
+      final reply = await _openAsset(
+        client,
+        uri,
+        received,
+        cancelled,
+        allowedHosts,
+      );
       int? length = reply.contentLength;
       var skip = received;
       if (reply.statusCode == HttpStatus.partialContent) {

@@ -52,7 +52,10 @@ jobs:
 
       - name: Package EXE and verify embedded files
         id: package
+        env:
+          WAREHOUSE_TEST_RUNNER: ${{ runner.environment }}
         run: |
+          if ($env:WAREHOUSE_TEST_RUNNER -ne 'github-hosted') { throw 'A hosted runner is required for installer tests' }
           $exe = ./tools/package-windows.ps1
           $hash = (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           "path=$($exe.FullName)" >> $env:GITHUB_OUTPUT
@@ -60,7 +63,22 @@ jobs:
           "hash=$hash" >> $env:GITHUB_OUTPUT
           Write-Host "$($exe.Name)  $($exe.Length) bytes  SHA256 $hash"
 
-      - name: Upload the EXE
+          $setup = Get-Item -LiteralPath ($exe.FullName -replace '-Windows-x64.exe$', '-Setup-x64.exe')
+          if ($setup.FullName -eq $exe.FullName) { throw 'Missing installer' }
+          $installerHash = (Get-FileHash -LiteralPath $setup.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "installer=$($setup.FullName)" >> $env:GITHUB_OUTPUT
+          "installer_hash=$installerHash" >> $env:GITHUB_OUTPUT
+          Write-Host "$($setup.Name)  $($setup.Length) bytes  SHA256 $installerHash"
+
+      - name: Upload Windows installer
+        id: setup
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          path: ${{ steps.package.outputs.installer }}
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload the portable EXE
         id: artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -70,11 +88,17 @@ jobs:
 
       - name: Show download link and checksum
         env:
+          INSTALLER_URL: ${{ steps.setup.outputs.artifact-url }}
+          INSTALLER_SHA256: ${{ steps.package.outputs.installer_hash }}
+          UPLOADED_INSTALLER_SHA256: ${{ steps.setup.outputs.artifact-digest }}
           DOWNLOAD_URL: ${{ steps.artifact.outputs.artifact-url }}
           EXE_NAME: ${{ steps.package.outputs.name }}
           SHA256: ${{ steps.package.outputs.hash }}
           UPLOADED_SHA256: ${{ steps.artifact.outputs.artifact-digest }}
         run: |
+          if ($env:INSTALLER_SHA256 -ne $env:UPLOADED_INSTALLER_SHA256) { throw 'Uploaded installer checksum mismatch' }
+          "## [Download Windows Setup]($env:INSTALLER_URL)" >> $env:GITHUB_STEP_SUMMARY
+          "SHA-256  $env:INSTALLER_SHA256" >> $env:GITHUB_STEP_SUMMARY
           if ($env:SHA256 -ne $env:UPLOADED_SHA256) { throw 'Uploaded EXE checksum mismatch' }
-          "## [Download $env:EXE_NAME]($env:DOWNLOAD_URL)" >> $env:GITHUB_STEP_SUMMARY
+          "## [Portable $env:EXE_NAME]($env:DOWNLOAD_URL)" >> $env:GITHUB_STEP_SUMMARY
           "SHA-256  $env:SHA256" >> $env:GITHUB_STEP_SUMMARY

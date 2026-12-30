@@ -1,7 +1,7 @@
 name: oyudent_warehouse
 description: Warehouse management for Oyudent and Centech.
 publish_to: 'none'
-version: 0.5.2+32
+version: 0.5.3+33
 environment:
   sdk: ^3.13.0
 dependencies:

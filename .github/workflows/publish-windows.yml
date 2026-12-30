@@ -1,0 +1,121 @@
+name: Publish Warehouse for Windows
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions: {}
+concurrency:
+  group: warehouse-windows-release
+  cancel-in-progress: false
+
+jobs:
+  select:
+    if: github.event.created && !github.event.deleted && !github.event.forced
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      commit: ${{ steps.select.outputs.commit }}
+      artifact: ${{ steps.select.outputs.artifact }}
+      size: ${{ steps.select.outputs.size }}
+      digest: ${{ steps.select.outputs.digest }}
+    steps:
+      - name: Match the tag to a tested installer from main
+        id: select
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          tag=$GITHUB_REF_NAME
+          [[ $tag =~ ^v(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){2}$ ]] ||
+            { echo "Expected a stable vX.Y.Z tag"; exit 1; }
+          sha=$(gh api "$repo/commits/$GITHUB_SHA" --jq '.sha')
+          version=$(gh api "$repo/contents/pubspec.yaml?ref=$sha" --jq '.content' |
+            base64 --decode | sed -nE 's/^version: ([0-9.]+)\+[0-9]+[[:space:]]*$/\1/p')
+          [[ "v$version" == "$tag" ]] || { echo "Tag must match pubspec.yaml ($version)"; exit 1; }
+
+          # Main and the tag can arrive together. Wait for the tested main build.
+          url="$repo/actions/workflows/windows.yml/runs?event=push&branch=main&head_sha=$sha"
+          for attempt in {1..145}; do
+            run=$(gh api "$url" | jq -c --arg sha "$sha" '
+              [.workflow_runs[] | select(.head_sha == $sha and .event == "push" and
+                .head_branch == "main" and .path == ".github/workflows/windows.yml")] | first')
+            if [[ "$run" == null && $attempt -ge 9 ]]; then
+              echo "No main build for $sha. Push the version commit to main before tagging."
+              exit 1
+            fi
+            if [[ $(jq -r .status <<< "$run") == completed ]]; then break; fi
+            sleep 15
+          done
+          id=$(jq -er 'select(.conclusion == "success" and .status == "completed") | .id' <<< "$run") ||
+            { echo "The Windows build did not pass for $sha"; exit 1; }
+          name="Oyudent-Warehouse-$version-Setup-x64.exe"
+          gh api "$repo/actions/runs/$id/artifacts" | jq -er --arg name "$name" --arg sha "$sha" '
+            [.artifacts[] | select(.name == $name and .expired == false and
+              .workflow_run.head_sha == $sha and .workflow_run.head_branch == "main" and
+              .size_in_bytes > 0 and .size_in_bytes <= 250000000 and
+              (.digest | test("^sha256:[0-9a-f]{64}$")))]
+            | select(length == 1) | first
+            | "artifact=\(.id)\nsize=\(.size_in_bytes)\ndigest=\(.digest)"' >> "$GITHUB_OUTPUT"
+          echo "commit=$sha" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: select
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Verify the installer and publish a new stable release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.select.outputs.commit }}
+          ARTIFACT: ${{ needs.select.outputs.artifact }}
+          SIZE: ${{ needs.select.outputs.size }}
+          DIGEST: ${{ needs.select.outputs.digest }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          repo="repos/$GITHUB_REPOSITORY"
+          tag=$GITHUB_REF_NAME
+          file="Oyudent-Warehouse-${tag#v}-Setup-x64.exe"
+          releases() { gh api --paginate --slurp "$repo/releases?per_page=100" | jq 'add // []'; }
+          releases | jq -e --arg tag "$tag" '
+            def version: ltrimstr("v") | split(".") | map(tonumber);
+            all(.[]; .tag_name != $tag and
+              (.draft or .prerelease or (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$") | not)
+               or (.tag_name | version) < ($tag | version)))' > /dev/null ||
+            { echo "Release already exists or a newer version has shipped"; exit 1; }
+
+          # archive:false produces the raw EXE even at the artifact /zip endpoint.
+          gh api "$repo/actions/artifacts/$ARTIFACT/zip" > "$file"
+          [[ $(stat -c %s "$file") == "$SIZE" && $(head -c 2 "$file") == MZ &&
+             "sha256:$(sha256sum "$file" | cut -d ' ' -f1)" == "$DIGEST" ]] ||
+            { echo "Installer size, header or checksum mismatch"; exit 1; }
+          verify_tag() {
+            [[ $(gh api "$repo/commits/refs/tags/$tag" --jq '.sha') == "$COMMIT" ]] ||
+              { echo "Tag no longer points at the tested commit"; exit 1; }
+          }
+          verify_tag
+          gh release create "$tag" "$file" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "Oyudent Warehouse $tag" \
+            --notes "Windows x64. Download the Setup EXE once and open Warehouse from the Start menu. For future updates, use Check for updates in Warehouse. Your local data and AI models stay on this PC.
+
+          SHA-256  ${DIGEST#sha256:}"
+
+          # A bad or incomplete upload stays a draft and cannot reach clients.
+          draft=$(releases | jq -er --arg tag "$tag" --arg file "$file" --arg digest "$DIGEST" --argjson size "$SIZE" '
+            [.[] | select(.tag_name == $tag and .draft and (.prerelease | not) and
+              (.assets | length) == 1 and (.assets[0] |
+                .state == "uploaded" and .name == $file and .digest == $digest and .size == $size))]
+            | select(length == 1) | first | .id') ||
+            { echo "Uploaded installer not verified. Inspect the draft before retrying."; exit 1; }
+          verify_tag
+          gh api --method PATCH "$repo/releases/$draft" -F draft=false -f make_latest=true --jq '.html_url'

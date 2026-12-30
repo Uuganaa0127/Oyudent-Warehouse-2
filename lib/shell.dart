@@ -364,7 +364,13 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    const CustomPaint(size: Size.square(38), painter: _Mark()),
+                    if (rail && w.updates != null)
+                      _UpdateButton(w, rail: true)
+                    else
+                      const CustomPaint(
+                        size: Size.square(38),
+                        painter: _Mark(),
+                      ),
                     if (!rail) ...[
                       gap(11),
                       Expanded(
@@ -392,6 +398,7 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
                           ),
                         ),
                       ),
+                      if (w.updates != null) _UpdateButton(w),
                     ],
                   ],
                 ),

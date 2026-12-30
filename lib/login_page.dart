@@ -266,14 +266,30 @@ class _SignInState extends State<_SignIn> {
                       children: [
                         Align(
                           alignment: Alignment.centerRight,
-                          child: TextButton.icon(
-                            key: const ValueKey('login-language'),
-                            onPressed: () {
-                              w.mn = !w.mn;
-                              w.commit();
-                            },
-                            icon: const Icon(Icons.language_rounded, size: 18),
-                            label: Text(w.mn ? 'English' : 'Монгол'),
+                          child: Wrap(
+                            alignment: WrapAlignment.end,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: 8,
+                            children: [
+                              if (w.updates != null)
+                                _UpdateButton(
+                                  w,
+                                  login: true,
+                                  disabled: busy || checking,
+                                ),
+                              TextButton.icon(
+                                key: const ValueKey('login-language'),
+                                onPressed: () {
+                                  w.mn = !w.mn;
+                                  w.commit();
+                                },
+                                icon: const Icon(
+                                  Icons.language_rounded,
+                                  size: 18,
+                                ),
+                                label: Text(w.mn ? 'English' : 'Монгол'),
+                              ),
+                            ],
                           ),
                         ),
                         gap(8),

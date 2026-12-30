@@ -51,6 +51,7 @@ import 'qwen_download.dart';
 import 'learning.dart';
 import 'supplier_review.dart';
 import 'receipt_draft.dart';
+import 'warehouse_updates.dart';
 import 'warehouse_art.dart';
 import 'chart.dart';
 
@@ -61,6 +62,7 @@ part 'pagination.dart';
 part 'date_input.dart';
 part 'product_scan.dart';
 part 'login_page.dart';
+part 'update_dialog.dart';
 part 'local_ai_dialog.dart';
 part 'ai_approvals.dart';
 part 'approved_import.dart';
@@ -114,7 +116,7 @@ part 'ai_setup_panel.dart';
 part 'local_drafts.dart';
 part 'references.dart';
 
-const demoVersion = '0.5.2';
+const demoVersion = '0.5.3';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -124,6 +126,7 @@ Future<void> main() async {
     readProfile: readAccountNotes,
     saveProfile: writeAccountNotes,
     showLogin: true,
+    updates: WarehouseUpdates.supported ? WarehouseUpdates(demoVersion) : null,
   );
   try {
     final data = await readSnapshot();
@@ -133,6 +136,7 @@ Future<void> main() async {
   }
   runApp(WarehouseApp(model: model));
   unawaited(model.refreshHardware());
+  unawaited(model.updates?.check());
 }
 
 /// A snapshot contains the two sample branches as a single local transaction.
@@ -143,6 +147,7 @@ class Workspace extends ChangeNotifier {
     this.readProfile,
     this.saveProfile,
     this.showLogin = false,
+    this.updates,
     LocalAiSetup? aiSetup,
     http.Client? apiClient,
     this.pick = pickPhotos,
@@ -152,6 +157,31 @@ class Workspace extends ChangeNotifier {
     invoices = InvoiceBook.demo(book);
   }
   late InvoiceBook invoices;
+  final WarehouseUpdates? updates;
+
+  bool get _updateBlocked =>
+      _disposed ||
+      loadFailed ||
+      saveFailed ||
+      sending ||
+      onlineBusy ||
+      invoicesBusy ||
+      _inboxBusy ||
+      learning.busy ||
+      _awaitingReceipts.isNotEmpty ||
+      _checkingDispatches.isNotEmpty;
+
+  Future<bool> prepareForUpdate() async {
+    if (_updateBlocked) return false;
+    final generation = _generation;
+    final saved = flushDrafts();
+    await saved;
+    return generation == _generation &&
+        !_updateBlocked &&
+        identical(saved, pending) &&
+        _draftTimer == null;
+  }
+
   // Share keep-alive connections between catalog, inbox and invoice reads.
   // Injected clients belong to the caller. A login owns its own pool.
   final http.Client? _providedClient;
@@ -488,6 +518,7 @@ class Workspace extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    updates?.dispose();
     _aiRevision++;
     _closeTransport();
     super.dispose();

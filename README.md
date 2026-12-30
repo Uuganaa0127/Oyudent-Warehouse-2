@@ -1,6 +1,15 @@
-# Oyudent Warehouse 0.5.2
+# Oyudent Warehouse 0.5.3
 
 One Flutter application serves Oyudent and Centech. Login, inventory, product registration, Add with AI, receipts, transfers, stock counts, reference data and warehouse maps share the same screens.
+
+## Install Warehouse on Windows
+
+1. Download the **Setup-x64.exe** file from the [latest public release](https://github.com/Uuganaa0127/Oyudent-Warehouse-2/releases/latest) on a Windows 10 or 11 x64 PC. Save your work and close any old portable copy first.
+2. Run Setup once for your Windows user. From then on, open **Oyudent Warehouse** from the desktop or Start menu. The old portable EXE will still start the older version.
+3. Warehouse checks GitHub for a new stable version at startup, independently of login. To check manually, choose **Check for updates** at sign-in or the update icon next to the version in the sidebar. An offline check does not block work.
+4. Choose **Update and restart** when you are ready. The app downloads the installer from this repository, checks the size and SHA-256, waits for draft writes, and launches setup. Finish any pending stock transactions first. **Later** leaves your version unchanged.
+
+Setup installs under `%LOCALAPPDATA%\Programs\Oyudent Warehouse`. Windows **Settings → Apps → Installed apps** can remove the program. Updating or uninstalling keeps saved accounts and drafts, downloaded AI models and the AI runtime in their separate user folders.
 
 ## Changes in 0.5.2
 
@@ -144,13 +153,17 @@ flutter run -d windows
 
 In VS Code, **Terminal → Run Task → Warehouse: Run Windows build** runs the source checkout with Flutter on your PATH. The Flutter Windows debug configuration uses your source and needs the Flutter extension. The Edge configuration runs a web preview at [127.0.0.1:8799](http://127.0.0.1:8799/). Direct web access depends on the API allowing the browser origin. The Windows application supports the local AI tools.
 
-## Download the Windows EXE
+## Publish a Windows update
 
-Open [Windows EXE in GitHub Actions](https://github.com/Uuganaa0127/Oyudent-Warehouse-2/actions/workflows/windows.yml), choose the latest successful run, and click the EXE link on the run summary while signed in to GitHub. Save and open the file on a Windows x64 PC. Each push to `main` starts a build. Use **Run workflow** to generate a fresh download for a branch.
+A push to `main` builds and tests the portable EXE and Windows installer. [Windows EXE in GitHub Actions](https://github.com/Uuganaa0127/Oyudent-Warehouse-2/actions/workflows/windows.yml) holds the test builds. Clients only see published releases.
+
+1. Increment the version and build number in `pubspec.yaml`. Keep `demoVersion` in `lib/main.dart` and the title in `windows/runner/main.cpp` in sync. Use a new X.Y.Z for each release.
+2. Push the commit to `main` and confirm the Windows build passed. Tag that exact commit when ready to publish. For example, for a future 0.5.4 release with the tested commit checked out, run `git tag v0.5.4` and `git push origin refs/tags/v0.5.4`.
+3. Check **Publish Warehouse for Windows**. The tag must match the app version. The job verifies the installer from the successful main build, checks the uploaded draft and publishes it as the latest release. Never move an existing release tag. If an upload fails, inspect the draft before retrying.
 
 ## Build the Windows EXE locally
 
-Use PowerShell 7.2 or newer, Flutter 3.50.3, the Visual Studio C++ desktop tools with the x64 redistributable, and the official Node.js 24.24.0 x64 runtime on PATH. From the project root run
+Use Inno Setup 6.3 or newer, PowerShell 7.2 or newer, Flutter 3.50.3, the Visual Studio C++ desktop tools with the x64 redistributable, and the official Node.js 24.24.0 x64 runtime on PATH. From the project root run
 
 ```powershell
 flutter pub get --enforce-lockfile
@@ -159,7 +172,7 @@ $exe = ./tools/package-windows.ps1
 ./tools/verify-windows.ps1 -Path $exe.FullName -CheckWindow
 ```
 
-The packager writes a single versioned EXE under `build/artifacts`. It checks the embedded files before copying the EXE there. The optional window test launches it twice in a temporary profile and checks that both windows respond. It requires an interactive Windows session.
+The packager writes the per-user Setup EXE and a portable EXE under `build/artifacts`. It checks the embedded files before copying the EXE there. The optional window test launches it twice in a temporary profile and checks that both windows respond. It requires an interactive Windows session.
 
 ## Sign in and verify the branch
 
@@ -245,7 +258,7 @@ YZ-ST-A2-18 | VITA YZ ST Multicolor | 6 | A971 | 2028-05-11 | 485000 MNT
 VM9-A2-12 | Ceramic powder | 8 | A974 | 2028-08-20 | 28000 MNT
 ```
 
-The packaged EXE includes the assistant scripts, Node.js and the Visual C++ runtime. It extracts to a versioned directory under `%LOCALAPPDATA%\Oyudent\WarehouseFlutter` on first launch. The reader uses Windows PowerShell and WinRT OCR. Optional translation and invoice models stay on the device.
+The portable EXE includes the assistant scripts, Node.js and the Visual C++ runtime. It extracts to a versioned directory under `%LOCALAPPDATA%\Oyudent\WarehouseFlutter` on first launch. The reader uses Windows PowerShell and WinRT OCR. Optional translation and invoice models stay on the device.
 
 ## Local invoice learning on Windows
 
