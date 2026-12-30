@@ -1,4 +1,4 @@
-# Oyudent Warehouse 0.5.3
+# Oyudent Warehouse 0.5.4
 
 One Flutter application serves Oyudent and Centech. Login, inventory, product registration, Add with AI, receipts, transfers, stock counts, reference data and warehouse maps share the same screens.
 
@@ -117,7 +117,7 @@ To dispatch in **POS 1.1.17** instead, select the sending branch online. Open **
 ## Changes in 0.4.13
 
 - Stock count (Тооллого) includes the product catalogue, including variants without a balance. Each received lot shows its lot number, expiry and sale price excluding VAT. A dash means a value is missing. A recorded zero price remains zero. A signed-in count requires a received stock record before a quantity can be submitted.
-- Use the scan icon beside a product search to enter a barcode or QR code, paste text or scan with a keyboard-style reader and press Enter. On Windows, Camera opens a temporary local page in your default browser. Allow camera access there. Decoding uses bundled ZXing files and the PC receives only the scanned text. The web app requires HTTPS or localhost for camera access.
+- Open the scan icon to read a QR code or barcode. On Windows the camera opens inside Warehouse and decodes frames locally. Center one label in the preview. Select **QR only** to ignore nearby linear barcodes. Shelf scans start in this mode. Use the switch button to change webcams. For a USB or Bluetooth reader, select keyboard mode with an Enter or Tab suffix. You can also paste a code and press Enter. A 2D reader or camera is required for QR labels. The web app requires HTTPS or localhost for camera access.
 - Search runs across the loaded results before paging. If the server omitted a product's variants, find the product by name and select Load variants before searching by its barcode. In a transfer, scanning a unique available lot adds it to the draft. Multiple matches require a selection.
 - Large lists start at 25 rows. Choose 10, 25, 50 or 100, use the arrows, or select the page number to jump. Counts, invoices and transfers retain draft edits when changing pages.
 - Use the calendar or enter YYYY-MM-DD for invoice, transfer and expiry dates. The selected receipt date is stored in the draft and submitted with the invoice.

@@ -290,7 +290,7 @@ class ShelfScanPage extends StockCountPage {
 
 class _ShelfScanState extends _StockCountState {
   final _portal = OverlayPortalController();
-  final _inputFocus = FocusNode();
+  late final _inputFocus = _readerFocus(search, () => _scan(search.text));
   String? _locked, _notice;
   bool _unseen = false, _active = false;
   Set<String>? _choices;

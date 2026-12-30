@@ -1980,7 +1980,7 @@ class _LineScanner extends StatefulWidget {
 
 class _LineScannerState extends State<_LineScanner> {
   final code = TextEditingController();
-  final focus = FocusNode();
+  late final focus = _readerFocus(code, submit);
   String message = '';
   bool failed = false;
   @override

@@ -527,6 +527,51 @@ void main() {
     },
   );
 
+  testWidgets('Scan REF and lot when registering and editing a product', (
+    t,
+  ) async {
+    final w = Workspace(StockBook.demo());
+    await start(t, w, width: 360);
+    Future<void> scan(String id, String code) async {
+      await tap(t, key('scan-$id'));
+      await t.enterText(key('product-scan-input'), code);
+      await t.sendKeyEvent(
+        id == 'ref' ? LogicalKeyboardKey.enter : LogicalKeyboardKey.numpadEnter,
+      );
+      await t.pumpAndSettle();
+      expect(key('product-scan-input'), findsNothing);
+    }
+
+    String read(String id) =>
+        t.widget<TextField>(key('add-$id')).controller!.text;
+    await tap(t, find.text('Add product'));
+    await enter(t, 'name', 'Scanned tips');
+    await scan('ref', 'TIP-02');
+    await tap(t, key('auto-barcode'));
+    expect(w.drafts.values.single['variants'].single['generatedLot'], isTrue);
+    await scan('barcode', '0000449');
+    expect(w.drafts.values.single['variants'].single['generatedLot'], isNull);
+    await scan('barcode', '9' * 101);
+    expect(find.textContaining('cannot exceed 100'), findsOneWidget);
+    expect(read('barcode'), '0000449');
+    await tap(t, find.text('Cancel'));
+    await tap(t, find.text('Add product'));
+    expect(read('ref'), 'TIP-02');
+    expect(read('barcode'), '0000449');
+    await tap(t, key('save-product'));
+    final spec = w.book.variants.last;
+    await tap(t, key('edit-variant-${spec.id}'));
+    await scan('ref', w.book.variants.first.ref);
+    await tap(t, key('save-product'));
+    expect(find.textContaining('already used'), findsOneWidget);
+    await scan('ref', 'TIP-03');
+    await scan('barcode', '0000450');
+    await tap(t, key('save-product'));
+    expect(spec.ref, 'TIP-03');
+    expect(spec.barcode, '0000450');
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('Reserve typed barcodes before assigning earlier blank codes', (
     t,
   ) async {

@@ -250,6 +250,7 @@ bool FlutterWindow::OnCreate() {
   RegisterPhotoPicker(flutter_controller_->engine()->messenger(), GetHandle());
   RegisterFiles(flutter_controller_->engine()->messenger(), GetHandle());
   RegisterLabels(flutter_controller_->engine()->messenger(), GetHandle());
+  scanner_ = RegisterScanner(flutter_controller_->engine()->messenger());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -266,6 +267,10 @@ bool FlutterWindow::OnCreate() {
 
 void FlutterWindow::OnDestroy() {
   if (flutter_controller_) {
+    if (scanner_) {
+      scanner_->SetMethodCallHandler(nullptr);
+      scanner_.reset();
+    }
     flutter_controller_ = nullptr;
   }
 

@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart' show compute, listEquals;
 import 'package:image/image.dart' as raster;
 
 import 'pick_photos.dart';
+import 'scan_camera.dart';
 import 'scanner_stub.dart' if (dart.library.js_interop) 'scanner_web.dart';
 
 import 'dart:math' as math;
@@ -116,7 +117,7 @@ part 'ai_setup_panel.dart';
 part 'local_drafts.dart';
 part 'references.dart';
 
-const demoVersion = '0.5.3';
+const demoVersion = '0.5.4';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();

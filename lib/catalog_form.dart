@@ -598,12 +598,21 @@ class _CatalogDialogState extends State<_CatalogDialog> {
     int? digits,
     int lines = 1,
     Widget? trailing,
+    bool scan = false,
     bool watch = false,
     ValueChanged<String>? onChanged,
   }) {
+    final controller = data.field(id);
+    final limit = digits ?? (lines > 1 ? 1800 : 100);
+    void changed(String value) {
+      onChanged?.call(value);
+      _saveDraft();
+      if (watch || error != null) setState(() => error = null);
+    }
+
     return TextField(
       key: ValueKey('add-$id'),
-      controller: data.field(id),
+      controller: controller,
       style: txt(14),
       keyboardType: digits != null
           ? TextInputType.number
@@ -613,14 +622,10 @@ class _CatalogDialogState extends State<_CatalogDialog> {
       textInputAction: lines > 1
           ? TextInputAction.newline
           : TextInputAction.next,
-      onChanged: (s) {
-        onChanged?.call(s);
-        _saveDraft();
-        if (watch || error != null) setState(() => error = null);
-      },
+      onChanged: changed,
       inputFormatters: [
         if (digits != null) FilteringTextInputFormatter.digitsOnly,
-        LengthLimitingTextInputFormatter(digits ?? (lines > 1 ? 1800 : 100)),
+        LengthLimitingTextInputFormatter(limit),
       ],
       maxLines: lines,
       decoration: InputDecoration(
@@ -630,6 +635,30 @@ class _CatalogDialogState extends State<_CatalogDialog> {
         floatingLabelBehavior: hint != null
             ? FloatingLabelBehavior.always
             : FloatingLabelBehavior.auto,
+        prefixIcon: scan
+            ? ProductScanButton(
+                key: ValueKey('scan-$id'),
+                w: w,
+                enabled: !busy && !submitted,
+                onCode: (code) {
+                  // A truncated scan could identify a different product.
+                  if (code.characters.length > limit) {
+                    setState(
+                      () => error = t(
+                        '$title cannot exceed $limit characters.',
+                        '$title $limit тэмдэгтээс хэтрэхгүй байх ёстой.',
+                      ),
+                    );
+                    return;
+                  }
+                  controller.value = TextEditingValue(
+                    text: code,
+                    selection: TextSelection.collapsed(offset: code.length),
+                  );
+                  changed(code);
+                },
+              )
+            : null,
         suffixIcon: trailing,
         contentPadding: const EdgeInsets.symmetric(
           horizontal: 13,
@@ -906,6 +935,7 @@ class _CatalogDialogState extends State<_CatalogDialog> {
                 'ref',
                 t('REF number', 'REF дугаар'),
                 hint: preview.ref,
+                scan: true,
                 watch: true,
                 trailing: Padding(
                   padding: const EdgeInsets.only(right: 6),
@@ -960,13 +990,14 @@ class _CatalogDialogState extends State<_CatalogDialog> {
                 hint: w.connected
                     ? t('Generate on save', 'Хадгалахад үүснэ')
                     : preview.barcode,
+                scan: true,
                 watch: true,
                 onChanged: (_) => d.generatedLot = false,
                 trailing: Padding(
                   padding: const EdgeInsets.only(right: 6),
                   child: TextButton.icon(
                     key: const ValueKey('auto-barcode'),
-                    icon: const Icon(Icons.qr_code_rounded, size: 17),
+                    icon: const Icon(Icons.auto_awesome_outlined, size: 15),
                     onPressed: busy || submitted
                         ? null
                         : () => _generateIdentifier('barcode'),
