@@ -1,8 +1,8 @@
-name: Publish Warehouse for Windows
+name: Publish Warehouse 0.5.4 for Windows
 
 on:
   push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    branches: ['release/warehouse-v0.5.4']
 
 permissions: {}
 concurrency:
@@ -31,29 +31,22 @@ jobs:
         run: |
           set -euo pipefail
           repo="repos/$GITHUB_REPOSITORY"
-          tag=$GITHUB_REF_NAME
+          tag=v0.5.4
           [[ $tag =~ ^v(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){2}$ ]] ||
             { echo "Expected a stable vX.Y.Z tag"; exit 1; }
-          sha=$(gh api "$repo/commits/$GITHUB_SHA" --jq '.sha')
+          sha=1f36488aa455d59691397531992b97f772bbfd58
+          [[ $(gh api "$repo/commits/$GITHUB_SHA" --jq '.parents[0].sha') == "$sha" ]]
+          [[ $(gh api "$repo/commits/main" --jq '.sha') == "$sha" ]]
           version=$(gh api "$repo/contents/pubspec.yaml?ref=$sha" --jq '.content' |
             base64 --decode | sed -nE 's/^version: ([0-9.]+)\+[0-9]+[[:space:]]*$/\1/p')
           [[ "v$version" == "$tag" ]] || { echo "Tag must match pubspec.yaml ($version)"; exit 1; }
 
-          # Main and the tag can arrive together. Wait for the tested main build.
-          url="$repo/actions/workflows/windows.yml/runs?event=push&branch=main&head_sha=$sha"
-          for attempt in {1..145}; do
-            run=$(gh api "$url" | jq -c --arg sha "$sha" '
-              [.workflow_runs[] | select(.head_sha == $sha and .event == "push" and
-                .head_branch == "main" and .path == ".github/workflows/windows.yml")] | first')
-            if [[ "$run" == null && $attempt -ge 9 ]]; then
-              echo "No main build for $sha. Push the version commit to main before tagging."
-              exit 1
-            fi
-            if [[ $(jq -r .status <<< "$run") == completed ]]; then break; fi
-            sleep 15
-          done
-          id=$(jq -er 'select(.conclusion == "success" and .status == "completed") | .id' <<< "$run") ||
-            { echo "The Windows build did not pass for $sha"; exit 1; }
+          # Release only the verified 0.5.4 installer. Main keeps its tag-only workflow.
+          id=52722301201
+          gh api "$repo/actions/runs/$id" | jq -e --arg sha "$sha" '
+            .head_sha == $sha and .event == "push" and .head_branch == "main" and
+            .path == ".github/workflows/windows.yml" and .status == "completed" and
+            .conclusion == "success"' > /dev/null
           name="Oyudent-Warehouse-$version-Setup-x64.exe"
           gh api "$repo/actions/runs/$id/artifacts" | jq -er --arg name "$name" --arg sha "$sha" '
             [.artifacts[] | select(.name == $name and .expired == false and
@@ -84,7 +77,7 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP"
           repo="repos/$GITHUB_REPOSITORY"
-          tag=$GITHUB_REF_NAME
+          tag=v0.5.4
           file="Oyudent-Warehouse-${tag#v}-Setup-x64.exe"
           releases() { gh api --paginate --slurp "$repo/releases?per_page=100" | jq 'add // []'; }
           releases | jq -e --arg tag "$tag" '
@@ -103,6 +96,11 @@ jobs:
             [[ $(gh api "$repo/commits/refs/tags/$tag" --jq '.sha') == "$COMMIT" ]] ||
               { echo "Tag no longer points at the tested commit"; exit 1; }
           }
+          [[ "$ARTIFACT" == "18227934804" && "$DIGEST" == "sha256:715ad7df1889fd498b46def682c681bf2ce0c888e91b854d879cb2a093fa0dd6" ]]
+          [[ $(gh api "$repo/commits/main" --jq '.sha') == "$COMMIT" ]]
+          # Never replace a tag. Publish in this run because GitHub does not
+          # trigger a second workflow for a tag created by its own token.
+          gh api --method POST "$repo/git/refs" -f ref="refs/tags/$tag" -f sha="$COMMIT" --jq '.ref'
           verify_tag
           gh release create "$tag" "$file" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
             --title "Oyudent Warehouse $tag" \
