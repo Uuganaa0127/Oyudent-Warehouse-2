@@ -99,6 +99,7 @@ part 'invoice_pages.dart';
 part 'invoice_editor.dart';
 part 'transfer_tracking_panel.dart';
 part 'dispatch_dialog.dart';
+part 'transfer_receive_dialog.dart';
 part 'receipt_form.dart';
 part 'receipt_confirmation.dart';
 part 'invoice_pricing_panel.dart';

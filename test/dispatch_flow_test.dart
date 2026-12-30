@@ -23,8 +23,42 @@ class _DispatchServer extends TransferServer {
   String sourceBatch = 'LOT-A',
       receivedBatch = 'LOT-A',
       receivedDate = '2028-06-17';
+  String? refusal;
+  // Set for servers that keep goods in transit until they are counted.
+  bool transit = false, loseReceipt = false;
+  String? received;
+  String get state => received == null
+      ? 'IN_TRANSIT'
+      : received == '$requested'
+      ? 'RECEIVED'
+      : 'DIFFERENT';
+  Map<String, dynamic> get transfer => {
+    'state': state,
+    'from_branch_id': 'b1',
+    'to_branch_id': 'b2',
+    'shipped_at': '2026-12-18T02:00:00Z',
+    'shipped_by_name': 'Sam',
+    'received_at': received == null ? null : '2026-12-19T02:00:00Z',
+    'received_by_name': received == null ? '' : 'Bat',
+    'receiver': received == null ? '' : 'Ari',
+    'lines': [
+      {
+        'id': 'lot-1',
+        'product_id': 'p1',
+        'product_name': 'Zirconia',
+        'variant_id': 'v1',
+        'variant_code': '123',
+        'batch_number': 'LOT-A',
+        'expiration_date': '2028-06-17T00:00:00+08:00',
+        'sent': '$requested',
+        'received': received,
+        'received_batch_number': '',
+      },
+    ],
+  };
   final calls = <String>[];
-  bool get shipped => status == 'ORDER_STATUS_SHIPPING';
+  bool get shipped =>
+      status == 'ORDER_STATUS_SHIPPING' || status == 'ORDER_STATUS_DELIVERED';
   static const _product = {
     'product_id': 'p1',
     'product_name': 'Zirconia',
@@ -43,12 +77,14 @@ class _DispatchServer extends TransferServer {
     'status_code': status,
     'total': requested * 1100,
     'is_loan': false,
+    if (transit && shipped) 'transfer_state': state,
   };
 
   @override
   Map<String, dynamic> get order => {
     ...header,
     if (withLot) 'transfer_lots_supported': supported,
+    if (transit && shipped) 'transfer': transfer,
     'items': [
       {
         ..._product,
@@ -74,6 +110,14 @@ class _DispatchServer extends TransferServer {
     final branch = params['branch_id'];
     http.Response ok(Object data) =>
         http.Response(jsonEncode({'status': 'success', 'data': data}), 200);
+    if (path == '/order/$_orderId/receive') {
+      calls.add('receive');
+      posts.add(jsonDecode(utf8.decode(r.bodyBytes)));
+      received ??= (posts.last['lines'] as List).single['quantity'];
+      status = 'ORDER_STATUS_DELIVERED';
+      if (loseReceipt) throw http.ClientException('Reply lost after commit');
+      return ok(transfer);
+    }
     if (r.method != 'GET') {
       calls.add('ship');
       expectSync(r.method, 'POST');
@@ -81,6 +125,17 @@ class _DispatchServer extends TransferServer {
       expectSync(r.headers['Authorization'], 'Bearer test');
       expectSync(shipped, isFalse);
       posts.add(jsonDecode(utf8.decode(r.bodyBytes)));
+      if (refusal case final reason?) {
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'status': 'failed',
+              'errors': [reason],
+            }),
+          ),
+          409,
+        );
+      }
       available -= requested;
       if (!delayedStatus) status = 'ORDER_STATUS_SHIPPING';
       if (loseReply) throw http.ClientException('Reply lost after commit');
@@ -140,6 +195,9 @@ class _DispatchServer extends TransferServer {
           if (shipped && showReceipt && branch == 'b2')
             {
               ..._product,
+              // The receiving branch keeps its goods in another warehouse.
+              'warehouse_id': 'w-home',
+              'warehouse_name': 'Home',
               'stock_id': 'received',
               if (withLot) 'batch_number': receivedBatch,
               if (withLot) 'expiration_date': receivedDate,
@@ -321,6 +379,20 @@ void main() {
     );
   }
 
+  testWidgets('A server refusal shows its reason and can be reviewed again', (
+    t,
+  ) async {
+    final server = _DispatchServer()
+      ..withLot = true
+      ..refusal = 'Zirconia · лот LOT-A: үлдэгдэл 1, шаардлагатай 2.';
+    await server.review(t);
+    await _choose(t, 'confirm');
+    expect(find.textContaining('үлдэгдэл 1, шаардлагатай 2'), findsOneWidget);
+    expect(server.posts, hasLength(1));
+    expect(server.shipped, isFalse);
+    expect(key('transfer-dispatch'), findsOneWidget);
+  });
+
   testWidgets('A missing receipt never triggers a second dispatch', (t) async {
     final server = _DispatchServer()..showReceipt = false;
     await server.review(t);
@@ -348,6 +420,71 @@ void main() {
     expect(key('transfer-check-matched'), findsOneWidget);
     expect(key('transfer-dispatch'), findsNothing);
   });
+
+  testWidgets('Dispatch leaves the goods in transit without a receipt', (
+    t,
+  ) async {
+    final server = _DispatchServer()
+      ..transit = true
+      ..showReceipt = false;
+    await server.review(t);
+    await _choose(t, 'confirm');
+    expect(server.posts, hasLength(1));
+    expect(key('transfer-check-inTransit'), findsOneWidget);
+    expect(key('transfer-receive'), findsNothing);
+    expect(key('transfer-compare'), findsNothing);
+    expect(find.textContaining('Sent · Sam'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
+  for (final lost in [false, true]) {
+    testWidgets(
+      lost
+          ? 'A lost receipt reply shows the saved result'
+          : 'The receiving branch counts a short transfer once',
+      (t) async {
+        final server = _DispatchServer()
+          ..transit = true
+          ..showReceipt = false
+          ..loseReceipt = lost
+          ..status = 'ORDER_STATUS_SHIPPING';
+        final w = await server.start(t);
+        w.chooseBranch(Branch.centech);
+        await t.pumpAndSettle();
+        await tap(t, find.text('Transfers'));
+        t.view.physicalSize = const Size(360, 815);
+        await t.pumpAndSettle();
+        await tap(
+          t,
+          key('invoice-${w.invoices.transfers(w.branch).single.id}'),
+        );
+        await tap(t, key('transfer-receive'));
+        await tap(t, key('transfer-receive-confirm'));
+        expect(find.text('Enter a quantity.'), findsOneWidget);
+        await t.enterText(key('transfer-count-0'), '3');
+        await tap(t, key('transfer-receive-confirm'));
+        expect(find.text('More than sent.'), findsOneWidget);
+        await t.enterText(key('transfer-receiver'), 'Ari');
+        await t.enterText(key('transfer-count-0'), '1');
+        await t.pumpAndSettle();
+        expect(find.textContaining('1 short'), findsOneWidget);
+        expect(server.posts, isEmpty);
+        await tap(t, key('transfer-receive-confirm'));
+        final body = server.posts.single;
+        expect(body['requestId'], matches(RegExp(r'^[0-9a-f-]{36}$')));
+        expect(body['receiver'], 'Ari');
+        expect(body['lines'], [
+          {'id': 'lot-1', 'quantity': '1', 'batchNumber': ''},
+        ]);
+        expect(key('transfer-check-different'), findsOneWidget);
+        expect(key('transfer-receive'), findsNothing);
+        expect(find.textContaining('Received · Ari, Bat'), findsOneWidget);
+        await tap(t, key('transfer-compare'));
+        expect(find.text('2 → 1'), findsOneWidget);
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
 
   for (final preparing in [false, true]) {
     testWidgets(

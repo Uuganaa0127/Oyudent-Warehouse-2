@@ -32,7 +32,7 @@ To dispatch in **POS 1.1.17** instead, select the sending branch online. Open **
 ## Changes in 0.4.25
 
 - Select the sidebar button beside search to make room for wide tables. Select a category or brand on Overview to open the matching inventory. The stock chart includes the units in smaller groups under **Other**.
-- **Pending dispatch** means the sender saved the transfer. For Oyudent and Centech transfers, dispatch moves the stock and creates the receiving branch’s `TR-` receipt. Use the pending filter in Transfers to find outstanding orders.
+- **Pending dispatch** means the sender saved the transfer. For Oyudent and Centech transfers, dispatch takes the goods out of the sender's stock and leaves them **In transit**. At the receiving branch, open the transfer and choose **Count and receive**. Only the counted units enter stock through the `TR-` receipt, and a shortage or different lot is recorded. Older servers create the full receipt at dispatch. Use the pending filter in Transfers to find outstanding orders.
 - **Warehouses → Add shelf** suggests an available number. Review the warehouse, shelf and number of levels before saving. Printed codes such as `O-1-1-2` (Oyudent, section 1, shelf 1, second level) are separate from the IDs used to save locations.
 
 ## Lot numbers and count approval

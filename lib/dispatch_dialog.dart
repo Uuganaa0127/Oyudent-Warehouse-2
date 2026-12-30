@@ -90,8 +90,8 @@ Future<bool> _confirmDispatch(
                           'Сонгосон цувралаас зарлага гаргана. Орлогын падаанд цувралын дугаар, дуусах хугацаа хэвээр хадгалагдана.',
                         )
                       : t(
-                          'Dispatch uses the current server time. Stock is issued oldest first (FIFO) and a TR- receipt is created at the destination.',
-                          'Серверийн одоогийн цагаар зарлага гаргана. Эхэлж орсон барааг түрүүлж хасаж (FIFO), хүлээн авах салбарт TR- орлого үүсгэнэ.',
+                          'Dispatch uses the current server time. Stock is issued oldest first (FIFO). The receiving branch gets a TR- receipt.',
+                          'Серверийн одоогийн цагаар зарлага гаргана. Эхэлж орсон барааг түрүүлж хасна (FIFO). Хүлээн авах салбарт TR- орлого үүснэ.',
                         ),
                   style: txt(13, FontWeight.w600, ink),
                 ),

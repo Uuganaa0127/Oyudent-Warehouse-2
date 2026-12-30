@@ -254,6 +254,22 @@ class WarehouseApi {
         statusCode: 409,
       );
     }
+    if (code == 409 && request.url.path.contains('/order/')) {
+      // The server checked the lot and balance and wrote nothing.
+      String reason = '';
+      try {
+        final body = _decodeResponse(response.bodyBytes);
+        final errors = body is Map ? body['errors'] : null;
+        if (errors is List && errors.isNotEmpty) reason = '${errors.first}';
+      } catch (_) {}
+      if (reason.isNotEmpty) {
+        throw WarehouseApiException(
+          'The server refused this order. No stock moved: $reason',
+          reason,
+          statusCode: 409,
+        );
+      }
+    }
     if (code == 409) {
       throw const WarehouseApiException(
         'Conflicting record. Refresh and check for duplicates.',
@@ -1081,11 +1097,34 @@ class WarehouseApi {
   }
 
   /// This is the POS stock transaction. The server assigns the dispatch
-  /// timestamp, issues FIFO stock and creates the other branch's TR- receipt.
+  /// timestamp and issues the stock. The goods stay in transit until
+  /// [receiveTransfer]. Older servers create the TR- receipt here instead.
   Future<void> shipTransfer(String id) async {
     if (transferReceiptId(id) == null) throw _invalid;
     final response = await _post('/order/${_segment(id)}/ship', null, const {});
     _confirmOrder(response, id);
+  }
+
+  /// Adds the counted units to the destination. Repeating [requestId] returns
+  /// the saved result without adding stock again.
+  Future<void> receiveTransfer(
+    String id, {
+    required String requestId,
+    required String receiver,
+    required List<WarehouseApiRow> lines,
+  }) async {
+    if (transferReceiptId(id) == null || lines.isEmpty) throw _invalid;
+    final response = await _post('/order/${_segment(id)}/receive', null, {
+      'requestId': _required(requestId),
+      'receiver': receiver,
+      'lines': lines,
+    });
+    final data = response['data'];
+    if (response['status'] != 'success' ||
+        data is! Map ||
+        !const {'RECEIVED', 'DIFFERENT'}.contains(data['state'])) {
+      throw _uncertain;
+    }
   }
 
   void _confirmOrder(WarehouseApiRow response, String id) {

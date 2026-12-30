@@ -35,6 +35,7 @@ class _TransferTrackingPanel extends StatelessWidget {
     final result = comparison;
     final matched = result?.outcome == TransferOutcome.matched;
     final different = result?.outcome == TransferOutcome.different;
+    final server = result?.server;
     final labels = [
       t('Created', 'Үүссэн'),
       t('Dispatch', 'Илгээх'),
@@ -136,6 +137,10 @@ class _TransferTrackingPanel extends StatelessWidget {
                     'Quantity mismatch · Check the receiving invoice.',
                     'Тоо зөрүүтэй · Орлогын падааныг шалгана уу.',
                   ),
+                  TransferOutcome.inTransit => t(
+                    'In transit · Waiting for the receiving branch to count the goods.',
+                    'Замд яваа · Хүлээн авах салбар тоолж баталгаажуулахыг хүлээж байна.',
+                  ),
                   TransferOutcome.notListed => t(
                     'No linked receipt in the current list. Refresh both branches and check the stock movement in POS. Do not dispatch again.',
                     'Холбогдсон орлого алга. Хоёр салбарыг шинэчилж, POS дээр зарлага гарсан эсэхийг шалгана уу. Дахин илгээж болохгүй.',
@@ -148,12 +153,37 @@ class _TransferTrackingPanel extends StatelessWidget {
                 key: ValueKey('transfer-check-${result.outcome.name}'),
                 style: txt(13, FontWeight.w700, steps.last.$2),
               ),
-              if (result.receipt != null) ...[
+              if (server != null) ...[
                 gap(5),
-                SelectableText(
-                  result.receipt!.number,
-                  style: txt(12, FontWeight.w500, muted),
-                ),
+                for (final (what, who, at) in [
+                  (t('Sent', 'Илгээсэн'), server.shippedBy, server.shippedAt),
+                  if (!server.inTransit)
+                    (
+                      t('Received', 'Хүлээн авсан'),
+                      {
+                        server.receiver,
+                        server.receivedBy,
+                      }.where((s) => s.isNotEmpty).join(', '),
+                      server.receivedAt,
+                    ),
+                ])
+                  Text(
+                    [
+                      what,
+                      if (who.isNotEmpty) who,
+                      if (at != null) DateFormat('yyyy-MM-dd HH:mm').format(at),
+                    ].join(' · '),
+                    style: txt(12, FontWeight.w500, muted),
+                  ),
+              ],
+              if (result.receipt != null ||
+                  server != null && !server.inTransit) ...[
+                gap(5),
+                if (result.receipt != null)
+                  SelectableText(
+                    result.receipt!.number,
+                    style: txt(12, FontWeight.w500, muted),
+                  ),
                 Align(
                   alignment: Alignment.centerLeft,
                   child: TextButton.icon(
@@ -178,9 +208,14 @@ class _TransferTrackingPanel extends StatelessWidget {
 
   void showComparison(BuildContext context, TransferComparison result) {
     final t = w.t;
+    final lots = {
+      for (final line in result.server?.lines ?? <ServerTransferLine>[])
+        if (line.receivedLot.isNotEmpty) line.item: line.receivedLot,
+    };
+    bool same(TransferQuantity r) => r.matches && lots[r] == null;
     final rows = [
-      ...result.rows.where((r) => !r.matches),
-      ...result.rows.where((r) => r.matches),
+      ...result.rows.where((r) => !same(r)),
+      ...result.rows.where(same),
     ];
     showDialog<void>(
       context: context,
@@ -205,10 +240,11 @@ class _TransferTrackingPanel extends StatelessWidget {
                       style: txt(17, FontWeight.w800),
                     ),
                     gap(5),
-                    SelectableText(
-                      result.receipt!.number,
-                      style: txt(12, FontWeight.w500, muted),
-                    ),
+                    if (result.receipt != null)
+                      SelectableText(
+                        result.receipt!.number,
+                        style: txt(12, FontWeight.w500, muted),
+                      ),
                   ],
                 ),
               ),
@@ -226,14 +262,20 @@ class _TransferTrackingPanel extends StatelessWidget {
                       item.variant,
                       item.ref,
                       if (result.checkedLots) ...[
-                        w.remote?.warehouseLabel(item.warehouseId) ??
-                            item.warehouseId,
+                        if (item.warehouseId.isNotEmpty)
+                          w.remote?.warehouseLabel(item.warehouseId) ??
+                              item.warehouseId,
                         item.lot.isEmpty
                             ? t('Missing lot', 'Цувралгүй')
                             : 'LOT ${item.lot}',
                         item.expiry == null
                             ? t('No expiry', 'Хугацаагүй')
                             : date(item.expiry),
+                        if (lots[row] != null)
+                          t(
+                            'arrived as LOT ${lots[row]}',
+                            'LOT ${lots[row]} ирсэн',
+                          ),
                       ],
                     ].where((v) => v.isNotEmpty).join(' · ');
                     return Padding(
@@ -255,7 +297,7 @@ class _TransferTrackingPanel extends StatelessWidget {
                             style: txt(
                               14,
                               FontWeight.w700,
-                              row.matches ? teal : red,
+                              same(row) ? teal : red,
                             ),
                           ),
                         ],

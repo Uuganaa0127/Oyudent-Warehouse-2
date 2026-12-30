@@ -229,6 +229,14 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
       if (mounted &&
           active() &&
           sameScope &&
+          comparison?.outcome == TransferOutcome.inTransit) {
+        _warehouseSuccess(
+          context,
+          t('Dispatched · In transit', 'Зарлага гарлаа · Замд яваа'),
+        );
+      } else if (mounted &&
+          active() &&
+          sameScope &&
           comparison?.outcome == TransferOutcome.matched) {
         _warehouseSuccess(
           context,
@@ -256,6 +264,99 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
       if (mounted) setState(() => busy = false);
     }
   }
+
+  // Reused when the same count is sent again after a lost reply.
+  String receiptRequest = '';
+  bool get canReceive =>
+      sameScope &&
+      session != null &&
+      w.api != null &&
+      doc.to == branch &&
+      doc.from != branch &&
+      comparison?.server?.inTransit == true &&
+      _canReceiveTransfer(session!.access);
+
+  Future<void> receive() async {
+    final transfer = comparison?.server;
+    if (busy || !canReceive || transfer == null || w.onlineBusy) return;
+    final service = w.api!;
+    bool active() =>
+        mounted && w.session == session && w.api == service && sameSite;
+    final count = await showDialog<_TransferCount>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _TransferReceiveDialog(w, doc.number, transfer),
+    );
+    if (count == null || !active()) return;
+    setState(() {
+      busy = true;
+      error = '';
+    });
+    try {
+      if (receiptRequest.isEmpty) receiptRequest = newRecordId();
+      String problem = '';
+      try {
+        await service.receiveTransfer(
+          doc.remoteId,
+          requestId: receiptRequest,
+          receiver: count.receiver,
+          lines: count.lines,
+        );
+      } on InvoiceSignInExpired {
+        rethrow;
+      } on WarehouseApiException catch (e) {
+        problem = e.uncertain
+            ? t(
+                'Result unconfirmed. Sending the count again cannot add stock twice.',
+                'Үр дүн тодорхойгүй. Дахин илгээхэд орлого давхардахгүй.',
+              )
+            : e.message(w.mn);
+      } on Exception {
+        problem = t(
+          'Result unconfirmed. Sending the count again cannot add stock twice.',
+          'Үр дүн тодорхойгүй. Дахин илгээхэд орлого давхардахгүй.',
+        );
+      }
+      // Always show what the server saved, also after a lost reply.
+      await w.refreshOnline(waitForInvoices: true);
+      if (!active()) return;
+      final fresh = w.invoices
+          .transfers(branch)
+          .where(
+            (item) =>
+                item.remoteId == doc.remoteId && item.branchId == doc.branchId,
+          )
+          .singleOrNull;
+      setState(() {
+        book = w.invoices;
+        if (fresh != null) doc = fresh;
+        comparison = null;
+      });
+      await checkTransfer();
+      if (!mounted || !active()) return;
+      final saved = comparison?.server;
+      if (saved != null && !saved.inTransit) {
+        _warehouseSuccess(
+          context,
+          saved.state == 'DIFFERENT'
+              ? t(
+                  'Received · Difference recorded',
+                  'Хүлээн авлаа · Зөрүү бүртгэгдлээ',
+                )
+              : t('Received · Stock updated', 'Хүлээн авлаа · Үлдэгдэлд орлоо'),
+        );
+      } else if (problem.isNotEmpty) {
+        setState(() => error = problem);
+      }
+    } on InvoiceSignInExpired {
+      if (w.session == session) w.signOut();
+      if (mounted) Navigator.pop(context);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  bool get sameSite => w.branch == branch && w.branchIds[branch] == site;
 
   Future<void> checkTransfer() async {
     final api = w.api;
@@ -958,6 +1059,16 @@ class _InvoiceDetailsState extends State<_InvoiceDetails> {
               comparison: sameScope
                   ? comparison
                   : TransferComparison.unavailable,
+            ),
+          if (canReceive)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: FilledButton.icon(
+                key: const ValueKey('transfer-receive'),
+                onPressed: busy ? null : receive,
+                icon: const Icon(Icons.fact_check_outlined, size: 18),
+                label: Text(t('Count and receive', 'Тоолж хүлээн авах')),
+              ),
             ),
           if (stage.awaitingDispatch && sendingBranch) ...[
             if (!_canShipOrder(session!.access))

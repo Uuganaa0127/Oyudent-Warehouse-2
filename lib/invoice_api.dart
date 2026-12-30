@@ -1045,6 +1045,12 @@ WarehouseInvoice _invoice(
     selectedTransferLots:
         outgoing && rows.any((row) => TransferLot.marked(row['note'])),
     transferLotsSupported: outgoing && doc['transfer_lots_supported'] == true,
+    transferState: outgoing
+        ? [
+            _text(doc['transfer_state']),
+            _text(_map(doc['transfer'])['state']),
+          ].firstWhere((s) => s.isNotEmpty, orElse: () => '')
+        : '',
     mnt: localCurrency,
     number: number,
     supplier: outgoing

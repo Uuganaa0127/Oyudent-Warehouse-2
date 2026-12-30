@@ -243,6 +243,11 @@ class WarehouseInvoice {
   final bool generatedTransferReceipt;
   final bool selectedTransferLots, transferLotsSupported;
 
+  /// IN_TRANSIT, RECEIVED or DIFFERENT. Empty when the server posted the
+  /// receipt at dispatch or the transfer has not left yet.
+  final String transferState;
+  bool get inTransit => transferState == 'IN_TRANSIT';
+
   // The POS creates a single empty opening row when it first sells an
   // unreceived variant. This never makes it an editable supplier receipt.
   static final _posNumber = RegExp(
@@ -341,6 +346,7 @@ class WarehouseInvoice {
     this.generatedTransferReceipt = false,
     this.selectedTransferLots = false,
     this.transferLotsSupported = false,
+    this.transferState = '',
     this._mnt = true,
     this._sourceLinked = false,
     this._missingNumberOnly = false,

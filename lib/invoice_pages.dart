@@ -499,7 +499,7 @@ enum _TransferStage {
   String title(Workspace w) => switch (this) {
     pending => w.t('Pending dispatch', 'Илгээхийг хүлээж буй'),
     processing => w.t('Preparing in POS', 'Бэлтгэж байна'),
-    shipping => w.t('In transit', 'Хүргэлтэд гарсан'),
+    shipping => w.t('In transit', 'Замд яваа'),
     delivered => w.t('Delivered', 'Хүргэгдсэн'),
     returned => w.t('Returned', 'Буцаагдсан'),
     unavailable => w.t('Status unavailable', 'Төлөв байхгүй'),
@@ -517,6 +517,20 @@ enum _TransferStage {
               'Only the sending branch can dispatch this order. Refresh after dispatch to see the TR- receipt.',
               'Зөвхөн илгээх салбар зарлага гаргана. Илгээсний дараа шинэчилж TR- орлогын падааныг шалгана уу.',
             ),
+    shipping when doc.inTransit =>
+      doc.to == w.branch
+          ? w.t(
+              'The goods have left the sender. Count them on arrival. Only the units you receive are added to stock.',
+              'Бараа илгээгчээс гарсан. Ирэхэд нь тоолж хүлээн авна уу. Авсан тоо л үлдэгдэлд орно.',
+            )
+          : w.t(
+              'The goods have left your stock. The receiving branch counts them before they enter its stock.',
+              'Бараа танай үлдэгдлээс хасагдсан. Хүлээн авах салбар тоолж баталгаажуулсны дараа үлдэгдэлд нь орно.',
+            ),
+    delivered when doc.transferState == 'DIFFERENT' => w.t(
+      'Received with a difference. Compare the lines below.',
+      'Зөрүүтэй хүлээн авсан. Доорх мөрүүдийг харьцуулна уу.',
+    ),
     shipping => w.t(
       'The order is in transit. Check Receipts in the receiving branch for the automatic TR- invoice.',
       'Захиалга хүргэлтэд гарсан. Хүлээн авах салбарын Орлого хэсгээс автоматаар үүссэн TR- падааныг шалгана уу.',

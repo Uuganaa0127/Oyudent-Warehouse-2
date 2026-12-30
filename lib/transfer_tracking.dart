@@ -29,7 +29,7 @@ String? transferReceiptId(String order) {
   return value.toString();
 }
 
-enum TransferOutcome { matched, different, unavailable, notListed }
+enum TransferOutcome { matched, different, inTransit, unavailable, notListed }
 
 class TransferComparison {
   const TransferComparison._(
@@ -37,12 +37,98 @@ class TransferComparison {
     this.receipt,
     this.rows = const [],
     this.checkedLots = false,
+    this.server,
   ]);
   static const unavailable = TransferComparison._(TransferOutcome.unavailable);
   final TransferOutcome outcome;
   final WarehouseInvoice? receipt;
   final List<TransferQuantity> rows;
   final bool checkedLots;
+
+  /// The dispatch and count saved by the server, when it keeps them.
+  final ServerTransfer? server;
+}
+
+class ServerTransferLine {
+  const ServerTransferLine(this.id, this.item, this.receivedLot);
+  final String id, receivedLot;
+  final TransferQuantity item;
+}
+
+class ServerTransfer {
+  const ServerTransfer._(
+    this.state,
+    this.lines,
+    this.receiver,
+    this.shippedBy,
+    this.receivedBy,
+    this.shippedAt,
+    this.receivedAt,
+  );
+  final String state, receiver, shippedBy, receivedBy;
+  final DateTime? shippedAt, receivedAt;
+  final List<ServerTransferLine> lines;
+  bool get inTransit => state == 'IN_TRANSIT';
+
+  static ServerTransfer? parse(Object? raw, String destination) {
+    final data = _map(raw);
+    final rows = data['lines'];
+    final state = _text(data['state']);
+    if (!const {'IN_TRANSIT', 'RECEIVED', 'DIFFERENT'}.contains(state) ||
+        _text(data['to_branch_id']) != destination ||
+        rows is! List ||
+        rows.isEmpty) {
+      return null;
+    }
+    final lines = <ServerTransferLine>[];
+    for (final value in rows) {
+      final row = _map(value);
+      final sent = num.tryParse(_text(row['sent']));
+      final received = num.tryParse(_text(row['received']));
+      final id = _text(row['id']);
+      if (id.isEmpty ||
+          sent == null ||
+          sent <= 0 ||
+          (state != 'IN_TRANSIT' && received == null)) {
+        return null;
+      }
+      lines.add(
+        ServerTransferLine(
+          id,
+          TransferQuantity(
+            InvoiceLine(
+              itemId: '',
+              name: _text(row['product_name']),
+              brand: '',
+              variant: '',
+              shelf: '',
+              unit: '',
+              variantId: _text(row['variant_id']),
+              productId: _text(row['product_id']),
+              ref: _text(row['variant_code']),
+              lot: _text(row['batch_number']),
+              expiry: _day(_text(row['expiration_date'])),
+              quantity: 0,
+              price: 0,
+            ),
+            sent,
+            received ?? 0,
+          ),
+          _text(row['received_batch_number']),
+        ),
+      );
+    }
+    DateTime? at(String key) => DateTime.tryParse(_text(data[key]))?.toLocal();
+    return ServerTransfer._(
+      state,
+      lines,
+      _text(data['receiver']),
+      _text(data['shipped_by_name']),
+      _text(data['received_by_name']),
+      at('shipped_at'),
+      at('received_at'),
+    );
+  }
 }
 
 class TransferQuantity {
@@ -64,6 +150,35 @@ extension TransferTracking on InvoiceBook {
     final request = _request;
     final sender = branchIds[order.from];
     final destination = branchIds[order.to];
+    if (order.transferState.isNotEmpty &&
+        order.remote &&
+        order.showTransfer &&
+        sender != null &&
+        sender.isNotEmpty &&
+        sender == order.branchId &&
+        destination != null &&
+        destination.isNotEmpty) {
+      try {
+        final data = await api.orderDetails(sender, order.remoteId);
+        final saved = ServerTransfer.parse(data['transfer'], destination);
+        if (_request != request || saved == null) return unavailable;
+        return TransferComparison._(
+          switch (saved.state) {
+            'IN_TRANSIT' => TransferOutcome.inTransit,
+            'RECEIVED' => TransferOutcome.matched,
+            _ => TransferOutcome.different,
+          },
+          null,
+          [for (final line in saved.lines) line.item],
+          true,
+          saved,
+        );
+      } on InvoiceSignInExpired {
+        rethrow;
+      } on Exception {
+        return unavailable;
+      }
+    }
     final expectedId = transferReceiptId(order.remoteId);
     if (expectedId == null ||
         !order.remote ||
@@ -163,15 +278,16 @@ extension TransferTracking on InvoiceBook {
           items.any((item) => TransferLot.parse(item['note']) == null)) {
         return unavailable;
       }
-      final lines = <(String, String, String, DateTime?), InvoiceLine>{};
-      final outbound = <(String, String, String, DateTime?), num>{};
-      final inbound = <(String, String, String, DateTime?), num>{};
+      final lines = <(String, String, DateTime?), InvoiceLine>{};
+      final outbound = <(String, String, DateTime?), num>{};
+      final inbound = <(String, String, DateTime?), num>{};
       final products = <String, String>{};
       for (final (invoice, totals) in [(sent, outbound), (receipt, inbound)]) {
         for (final line in invoice.lines) {
+          // Each branch keeps goods in its own warehouse, so the warehouse
+          // on the receipt differs from the one the lot left.
           final key = (
             line.variantId,
-            checkLots ? line.warehouseId : '',
             checkLots ? line.lot : '',
             checkLots ? line.expiry : null,
           );
